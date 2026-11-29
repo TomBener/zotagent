@@ -346,6 +346,51 @@ test("Zotero's per-object refusals are reported per item", async () => {
   assert.deepEqual(outcome.results[0]?.error, { code: "WRITE_FAILED", message: "Zotero refused the change (400): Invalid creator type" });
 });
 
+test("after a 412, a failed re-fetch or a vanished item is reported for that item", async () => {
+  const refetchFails = fakeZotero([article("AAAA0001")], {
+    beforePost: (store) => {
+      store.get("AAAA0001")!.version += 1;
+    },
+    intercept: (method, _url, getCount) =>
+      method === "GET" && getCount === 2 ? new Response("down", { status: 500 }) : undefined,
+  });
+  const failed = await runEdit(inputFile({ key: "AAAA0001", volume: "2" }), { apply: true }, overrides, refetchFails.fetchMock);
+  assert.equal(failed.results[0]?.error?.code, "REQUEST_FAILED");
+  assert.match(failed.results[0]?.error?.message ?? "", /500/);
+
+  const vanished = fakeZotero([article("AAAA0001")], {
+    beforePost: (store) => {
+      store.get("AAAA0001")!.version += 1;
+    },
+    intercept: (method, _url, getCount) =>
+      method === "GET" && getCount === 2 ? new Response("[]", { status: 200 }) : undefined,
+  });
+  const gone = await runEdit(inputFile({ key: "AAAA0001", volume: "2" }), { apply: true }, overrides, vanished.fetchMock);
+  assert.equal(gone.results[0]?.error?.code, "NOT_FOUND");
+});
+
+test("an empty creators list clears the creators", async () => {
+  const zotero = fakeZotero([article("AAAA0001")]);
+  const outcome = await runEdit(inputFile({ key: "AAAA0001", creators: [] }), { apply: true }, overrides, zotero.fetchMock);
+  assert.equal(outcome.results[0]?.status, "changed");
+  assert.deepEqual(zotero.posts[0]?.[0]?.creators, []);
+});
+
+test("an unreadable or incomplete write answer is reported per item", async () => {
+  const notJson = fakeZotero([article("AAAA0001")], {
+    intercept: (method) => (method === "POST" ? new Response("<html>ok</html>", { status: 200 }) : undefined),
+  });
+  const unreadable = await runEdit(inputFile({ key: "AAAA0001", volume: "2" }), { apply: true }, overrides, notJson.fetchMock);
+  assert.equal(unreadable.results[0]?.error?.code, "REQUEST_FAILED");
+  assert.match(unreadable.results[0]?.error?.message ?? "", /not JSON, so the write may or may not have been saved/);
+
+  const silent = fakeZotero([article("AAAA0001")], {
+    intercept: (method) => (method === "POST" ? new Response(JSON.stringify({ successful: {} }), { status: 200 }) : undefined),
+  });
+  const missing = await runEdit(inputFile({ key: "AAAA0001", volume: "2" }), { apply: true }, overrides, silent.fetchMock);
+  assert.deepEqual(missing.results[0]?.error, { code: "WRITE_FAILED", message: "Zotero did not report this object." });
+});
+
 test("input checks reject entries edit cannot apply safely", async () => {
   const zotero = fakeZotero([article("AAAA0001")]);
   const cases: Array<[unknown, RegExp]> = [

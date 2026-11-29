@@ -538,6 +538,33 @@ test("edit needs --json and takes no positional arguments", () => {
   assert.match(noValue.stdout, /Missing value for: --json/);
 });
 
+test("edit passes --apply through, and api passes every --header", () => {
+  const dir = mkdtempSync(join(tmpdir(), "zotagent-cli-edit-"));
+  const input = join(dir, "edits.json");
+  // Every entry fails its input check, so no request leaves the machine.
+  writeFileSync(input, JSON.stringify([{ key: "not-a-key", volume: "2" }]));
+  const env = {
+    ...process.env,
+    ZOTAGENT_ZOTERO_LIBRARY_ID: "123456",
+    ZOTAGENT_ZOTERO_LIBRARY_TYPE: "user",
+    ZOTAGENT_ZOTERO_API_KEY: "test-key",
+  };
+  for (const [args, applied] of [
+    [["edit", "--json", input, "--apply"], true],
+    [["edit", "--json", input], false],
+  ] as const) {
+    const result = runCli([...args], env);
+    assert.equal(result.status, 0, result.stdout);
+    const data = JSON.parse(result.stdout).data;
+    assert.equal(data.applied, applied);
+    assert.equal(data.results[0].error.code, "INVALID_INPUT");
+  }
+
+  const headers = runCli(["api", "GET", "items", "--header", "Accept: */*", "--header", "Zotero-API-Key: other"], env);
+  assert.equal(headers.status, 1);
+  assert.match(headers.stdout, /--header cannot set Zotero-API-Key/);
+});
+
 test("api needs exactly a method and a path", () => {
   const missing = runCli(["api", "GET"]);
   assert.equal(missing.status, 1);

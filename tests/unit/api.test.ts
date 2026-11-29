@@ -299,6 +299,43 @@ test("the client sends the key only to the library and lets a header replace a d
   }
 });
 
+test("the client returns a 429 it cannot wait out, and does not retry a network error", async () => {
+  for (const retryAfter of ["120", "Wed, 21 Oct 2026 07:28:00 GMT"]) {
+    let calls = 0;
+    const client = new ZoteroClient(credentials, async () => {
+      calls += 1;
+      return new Response("slow down", { status: 429, headers: { "Retry-After": retryAfter } });
+    }, async () => {
+      throw new Error("no wait expected");
+    });
+    assert.equal((await client.request({ method: "GET", url: `${BASE}/items` })).status, 429, retryAfter);
+    assert.equal(calls, 1, retryAfter);
+  }
+
+  let calls = 0;
+  const flaky = new ZoteroClient(credentials, async () => {
+    calls += 1;
+    throw new Error("socket hang up");
+  });
+  await assert.rejects(flaky.request({ method: "POST", url: `${BASE}/items`, body: "[]" }), /socket hang up/);
+  assert.equal(calls, 1);
+});
+
+test("the client caps a Backoff wait at 60 seconds", async () => {
+  const sleeps: number[] = [];
+  const client = new ZoteroClient(
+    credentials,
+    async () => new Response("[]", { status: 200, headers: { Backoff: "3600" } }),
+    async (ms) => {
+      sleeps.push(ms);
+    },
+    () => 0,
+  );
+  await client.request({ method: "GET", url: `${BASE}/items` });
+  await client.request({ method: "GET", url: `${BASE}/items` });
+  assert.deepEqual(sleeps, [60_000]);
+});
+
 test("the client gives up on a 429 after two retries", async () => {
   let calls = 0;
   const client = new ZoteroClient(
