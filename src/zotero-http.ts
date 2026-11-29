@@ -14,12 +14,24 @@ export interface ZoteroCredentials {
   libraryType: ZoteroLibraryType;
 }
 
+/** A key is sent as a header value. One holding a character a header
+ *  cannot carry makes Headers.set throw with the value in its message, so
+ *  it is refused here, without echoing it. */
+function assertSendableKey(apiKey: string): void {
+  if (!/^[\x21-\x7e]+$/u.test(apiKey)) {
+    throw new Error(
+      "zoteroApiKey holds a space, a control character, or a non-ASCII character, which a request header cannot carry. Copy the key again from zotero.org/settings/keys.",
+    );
+  }
+}
+
 export function getReadConfig(config: AppConfig): ZoteroCredentials {
   if (!config.zoteroLibraryId || !config.zoteroApiKey || !config.zoteroLibraryType) {
     throw new Error(
       "Missing Zotero read config. Set zoteroLibraryId, zoteroLibraryType, and zoteroApiKey in ~/.zotagent/config.json or ZOTAGENT_ZOTERO_* environment variables.",
     );
   }
+  assertSendableKey(config.zoteroApiKey);
   return {
     apiKey: config.zoteroApiKey,
     libraryId: config.zoteroLibraryId,
@@ -33,6 +45,7 @@ export function getWriteConfig(config: AppConfig): ZoteroCredentials {
       "Missing Zotero write config. Set zoteroLibraryId, zoteroLibraryType, and zoteroApiKey in ~/.zotagent/config.json or ZOTAGENT_ZOTERO_* environment variables.",
     );
   }
+  assertSendableKey(config.zoteroApiKey);
   return {
     apiKey: config.zoteroApiKey,
     libraryId: config.zoteroLibraryId,

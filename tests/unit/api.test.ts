@@ -51,6 +51,21 @@ test("paths that leave the library are refused", () => {
   );
 });
 
+test("a key no header can carry is refused without echoing it", async () => {
+  for (const zoteroApiKey of ["sec\nret-KEY", "sec\u0000ret-KEY", "secret KEY", "sécret-KEY"]) {
+    await assert.rejects(
+      runApi({ method: "GET", path: "items" }, { ...overrides, zoteroApiKey }, async () => json([])),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.match(error.message, /zoteroApiKey holds a space, a control character, or a non-ASCII character/);
+        assert.doesNotMatch(error.message, /KEY/);
+        return true;
+      },
+      JSON.stringify(zoteroApiKey),
+    );
+  }
+});
+
 test("a bare # in the path is refused rather than cutting the query short", () => {
   assert.throws(() => resolveLibraryUrl(credentials, "items?tag=#x&limit=1"), /Write # in a value as %23/);
   assert.equal(resolveLibraryUrl(credentials, "items?tag=%23x&limit=1"), `${BASE}/items?tag=%23x&limit=1`);
