@@ -82,7 +82,15 @@ export function parseHeaders(values: string[]): Record<string, string> {
     if (FORBIDDEN_HEADERS.has(name.toLowerCase())) {
       throw invalid(`--header cannot set ${name}: zotagent adds the API key itself.`);
     }
-    headers[name] = value.slice(colon + 1).trim();
+    const headerValue = value.slice(colon + 1).trim();
+    // Checked here, so a header fetch would reject fails as bad input rather
+    // than as a request that "got no answer".
+    try {
+      new Headers().set(name, headerValue);
+    } catch {
+      throw invalid(`--header ${JSON.stringify(value)} is not a valid HTTP header (names are ASCII; values are Latin-1).`);
+    }
+    headers[name] = headerValue;
   }
   return headers;
 }

@@ -122,6 +122,8 @@ test("api checks the body and headers before sending anything", async () => {
     [{ method: "PATCH", path: "items/ABCD1234", data: "@/no/such/file.json" }, /Cannot read --data file/],
     [{ method: "GET", path: "items", headers: ["Zotero-API-Key: other"] }, /cannot set Zotero-API-Key/],
     [{ method: "GET", path: "items", headers: ["no colon"] }, /Name: value/],
+    [{ method: "GET", path: "items", headers: ["X-Note: 中文"] }, /not a valid HTTP header/],
+    [{ method: "GET", path: "items", headers: ["Bad(name): 1"] }, /not a valid HTTP header/],
     [{ method: "POST", path: "items", data: "[]", all: true }, /--all only works with GET/],
     [{ method: "FETCH", path: "items" }, /Unsupported method/],
   ];
