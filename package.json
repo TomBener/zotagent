@@ -1,6 +1,6 @@
 {
   "name": "zotagent",
-  "version": "2026.11.24",
+  "version": "2026.11.29",
   "description": "Zotero literature search CLI for AI agents",
   "type": "module",
   "bin": {
