@@ -255,6 +255,19 @@ test("api --all keeps a given start", async () => {
   assert.deepEqual(urls, [`${BASE}/items?start=10&limit=100`, `${BASE}/items?limit=100&start=110`]);
 });
 
+test("api --all stops with an error after 1000 full pages", async () => {
+  let calls = 0;
+  const fullPage = Array.from({ length: 100 }, (_, i) => i);
+  await assert.rejects(
+    runApi({ method: "GET", path: "items", all: true }, overrides, async () => {
+      calls += 1;
+      return json(fullPage);
+    }),
+    /--all stopped after 1000 pages; narrow the request\./,
+  );
+  assert.equal(calls, 1000);
+});
+
 test("api --all refuses a limit in the path, which Zotero may not read", async () => {
   for (const path of ["items?limit=0", "items?limit=abc", "items?limit=100&limit=10", "items?limit=10"]) {
     await assert.rejects(
