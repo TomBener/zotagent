@@ -135,6 +135,58 @@ test("api checks the body and headers before sending anything", async () => {
   }
 });
 
+test("api POST carries one write token across its own retries, and keeps a given one", async () => {
+  const tokens: Array<string | null> = [];
+  await runApi({ method: "POST", path: "items", data: "[{}]" }, overrides, async (_input, init) => {
+    tokens.push(new Headers(init?.headers).get("Zotero-Write-Token"));
+    return tokens.length === 1
+      ? new Response("busy", { status: 503, headers: { "Retry-After": "0" } })
+      : json({ successful: { "0": {} } });
+  }, async () => {});
+  assert.equal(tokens.length, 2);
+  assert.match(tokens[0] ?? "", /^[0-9a-f]{32}$/u);
+  assert.equal(tokens[1], tokens[0]);
+
+  let given: string | null = null;
+  await runApi(
+    { method: "POST", path: "items", data: "[{}]", headers: ["zotero-write-token: mytoken123"] },
+    overrides,
+    async (_input, init) => {
+      given = new Headers(init?.headers).get("Zotero-Write-Token");
+      return json({ successful: { "0": {} } });
+    },
+  );
+  assert.equal(given, "mytoken123");
+
+  let patchToken: string | null = "unset";
+  await runApi({ method: "PATCH", path: "items/ABCD1234", data: "{}" }, overrides, async (_input, init) => {
+    patchToken = new Headers(init?.headers).get("Zotero-Write-Token");
+    return new Response(null, { status: 204 });
+  });
+  assert.equal(patchToken, null);
+});
+
+test("a write with no answer, or a 5xx, may have been applied; a read just failed", async () => {
+  const timeout: typeof fetch = async () => {
+    throw new Error("Request timed out after 30000ms");
+  };
+  await assert.rejects(runApi({ method: "PATCH", path: "items/ABCD1234", data: "{}" }, overrides, timeout), (error: unknown) => {
+    assert.ok(error instanceof ZoteroApiError);
+    assert.equal(error.code, "REQUEST_FAILED");
+    assert.match(error.message, /The PATCH got no answer \(Request timed out after 30000ms\)\. It may or may not have been applied/);
+    return true;
+  });
+  await assert.rejects(runApi({ method: "GET", path: "items" }, overrides, timeout), (error: unknown) => {
+    assert.ok(error instanceof ZoteroApiError);
+    assert.equal(error.message, "The request got no answer (Request timed out after 30000ms).");
+    return true;
+  });
+  await assert.rejects(
+    runApi({ method: "DELETE", path: "items/ABCD1234" }, overrides, async () => new Response("bad gateway", { status: 502 })),
+    /Zotero answered 502: bad gateway\. It may or may not have been applied/,
+  );
+});
+
 test("api warns when a multi-object write reports failed objects", async () => {
   const result = await runApi({ method: "POST", path: "items", data: "[{}]" }, overrides, async () =>
     json({ successful: {}, unchanged: {}, failed: { "0": { code: 400, message: "bad" } } }),

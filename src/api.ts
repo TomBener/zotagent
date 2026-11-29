@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { text as readStreamText } from "node:stream/consumers";
 
@@ -9,6 +10,7 @@ import {
   isLibraryUrl,
   ZoteroApiError,
   ZoteroClient,
+  type ZoteroRequest,
   type ZoteroResponse,
 } from "./zotero-http.js";
 
@@ -149,14 +151,40 @@ function nextLink(response: ZoteroResponse): string | undefined {
   return undefined;
 }
 
-function failure(response: ZoteroResponse): ZoteroApiError {
+const UNKNOWN_OUTCOME = "It may or may not have been applied: check with a GET before sending it again.";
+
+function failure(method: ApiMethod, response: ZoteroResponse): ZoteroApiError {
   const body = parseBody(response);
   const detail = typeof body === "string" ? body.trim() : JSON.stringify(body);
-  return new ZoteroApiError(
-    "ZOTERO_API_ERROR",
-    `Zotero answered ${response.status}${detail ? `: ${detail.slice(0, 500)}` : "."}`,
-    { status: response.status, headers: reportedHeaders(response), body },
-  );
+  const head = `Zotero answered ${response.status}${detail ? `: ${detail.slice(0, 500)}` : ""}`;
+  // A 5xx can come from a gateway after Zotero applied the write.
+  const message =
+    method !== "GET" && response.status >= 500
+      ? `${head.replace(/[.\s]*$/u, "")}. ${UNKNOWN_OUTCOME}`
+      : detail
+        ? head
+        : `${head}.`;
+  return new ZoteroApiError("ZOTERO_API_ERROR", message, {
+    status: response.status,
+    headers: reportedHeaders(response),
+    body,
+  });
+}
+
+/** Send one request; a request that gets no answer is REQUEST_FAILED, and
+ *  for a write the message says it may have been applied. */
+async function send(client: ZoteroClient, request: ZoteroRequest & { method: ApiMethod }): Promise<ZoteroResponse> {
+  try {
+    return await client.request(request);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new ZoteroApiError(
+      "REQUEST_FAILED",
+      request.method === "GET"
+        ? `The request got no answer (${reason}).`
+        : `The ${request.method} got no answer (${reason}). ${UNKNOWN_OUTCOME}`,
+    );
+  }
 }
 
 /** A multi-object write answers 200 even when some objects failed. */
@@ -196,9 +224,15 @@ export async function runApi(
     url += `${new URL(url).search ? "&" : "?"}limit=${ALL_PAGE_SIZE}`;
   }
   const body = input.data !== undefined ? await readApiBody(input.data) : undefined;
+  // A write token makes Zotero apply a POST at most once, so the client's
+  // own 429 / 503 retries cannot create an item twice. An agent that wants
+  // to resend a POST safely passes its own token and reuses it.
+  if (method === "POST" && !Object.keys(headers).some((name) => name.toLowerCase() === "zotero-write-token")) {
+    headers["Zotero-Write-Token"] = randomBytes(16).toString("hex");
+  }
 
-  const first = await client.request({ method, url, headers, ...(body !== undefined ? { body } : {}) });
-  if (first.status >= 400) throw failure(first);
+  const first = await send(client, { method, url, headers, ...(body !== undefined ? { body } : {}) });
+  if (first.status >= 400) throw failure(method, first);
   const firstBody = parseBody(first);
 
   if (!input.all) {
@@ -224,8 +258,8 @@ export async function runApi(
     if (pages >= MAX_PAGES) {
       throw new ZoteroApiError("ZOTERO_API_ERROR", `--all stopped after ${MAX_PAGES} pages; narrow the request.`);
     }
-    last = await client.request({ method, url: next, headers });
-    if (last.status >= 400) throw failure(last);
+    last = await send(client, { method, url: next, headers });
+    if (last.status >= 400) throw failure(method, last);
     const page = parseBody(last);
     if (!Array.isArray(page)) {
       throw new ZoteroApiError("ZOTERO_API_ERROR", `Page ${pages + 1} of ${next} is not a JSON array.`);

@@ -52,6 +52,8 @@ Four rules decide whether a write is safe:
 3. **Send the version you read.** Pass `--header "If-Unmodified-Since-Version: <version>"` from the item's `version` (or the library's `Last-Modified-Version` for a library-wide request). `412` means something changed underneath you: fetch again and redo the change once. A second `412` means something else is writing (a Zotero sync); stop and tell the user.
 4. **Mark your edits** with the tag `Edited by Zotagent` in the same write, as `edit` does. It is the only trace of what an agent touched.
 
+A write that fails with `REQUEST_FAILED`, or with a 5xx, may still have been applied: check with a GET before sending it again. A POST that creates items is safe to resend only with the same write token: pass `--header "Zotero-Write-Token: <32 random hex characters>"` and reuse it on the resend, and Zotero answers `412` instead of creating the items twice.
+
 A multi-object `POST items` answers `200` even when objects failed: read `data.body.successful` / `unchanged` / `failed`, keyed by array index (`data.warnings` counts the failures). `curl -s "https://api.zotero.org/items/new?itemType=book"` returns the empty template for a type — no key needed.
 
 Attach a child note. The body is HTML, and notes are created, not patched:

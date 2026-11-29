@@ -396,7 +396,9 @@ Edit Zotero
       A status of 400 or above fails with ZOTERO_API_ERROR, its details holding status,
       headers, and body. A multi-object write answers 200 even when objects failed: read
       data.body.failed, and data.warnings counts them. A 429 or 503 with Retry-After is
-      retried up to twice.
+      retried up to twice; a POST carries a Zotero-Write-Token (its own, if --header gives
+      one), so those retries cannot create an item twice. A request that gets no answer
+      fails with REQUEST_FAILED; for a write, it and a 5xx may still have been applied.
         --data <json|@file|->       JSON body for POST, PUT, and PATCH: inline, @ a file, or - for stdin.
         --header "Name: value"      Add a request header, e.g. "If-Unmodified-Since-Version: 1234".
                                     Repeatable. Cannot set Zotero-API-Key.
