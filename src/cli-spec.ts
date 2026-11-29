@@ -401,6 +401,7 @@ Edit Zotero
         --header "Name: value"      Add a request header, e.g. "If-Unmodified-Since-Version: 1234".
                                     Repeatable. Cannot set Zotero-API-Key.
         --all                       GET only: follow the Link rel="next" pages and return one
-                                    array; data.pages counts the pages.
+                                    array; data.pages counts the pages. Asks for 100 rows a page
+                                    unless the path sets limit.
 `;
 }

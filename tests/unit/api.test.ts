@@ -154,6 +154,21 @@ test("api --all follows the next links and concatenates the pages", async () => 
   assert.equal(urls.length, 3);
 });
 
+test("api --all asks for 100 rows a page unless the path sets limit", async () => {
+  for (const [path, expected] of [
+    ["tags", `${BASE}/tags?limit=100`],
+    ["items/top?tag=Edited by Zotagent", `${BASE}/items/top?tag=Edited%20by%20Zotagent&limit=100`],
+    ["items?limit=7", `${BASE}/items?limit=7`],
+  ]) {
+    const urls: string[] = [];
+    await runApi({ method: "GET", path, all: true }, overrides, async (input) => {
+      urls.push(String(input));
+      return json([]);
+    });
+    assert.deepEqual(urls, [expected], path);
+  }
+});
+
 test("api --all refuses a next link outside the library", async () => {
   await assert.rejects(
     runApi({ method: "GET", path: "items", all: true }, overrides, async () =>

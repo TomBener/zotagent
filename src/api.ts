@@ -32,6 +32,9 @@ const FORBIDDEN_HEADERS = new Set(["zotero-api-key", "authorization"]);
  *  (a file download), which the client returns instead of following. */
 const REPORTED_HEADERS = ["Last-Modified-Version", "Total-Results", "Link", "Backoff", "Retry-After", "Location"];
 
+/** Page size `--all` asks for when the path gives none: Zotero's maximum.
+ *  Its default of 25 would quadruple the requests. */
+const ALL_PAGE_SIZE = 100;
 /** Most pages `--all` follows: 1000 pages of 100 is far past any library. */
 const MAX_PAGES = 1000;
 
@@ -186,7 +189,12 @@ export async function runApi(
   const config = resolveConfig(overrides);
   const credentials = method === "GET" ? getReadConfig(config) : getWriteConfig(config);
   const client = new ZoteroClient(credentials, fetchImpl, sleep);
-  const url = client.url(input.path);
+  let url = client.url(input.path);
+  // Appended as text rather than through URLSearchParams, which would
+  // re-encode the rest of the query the agent wrote.
+  if (input.all && !new URL(url).searchParams.has("limit")) {
+    url += `${new URL(url).search ? "&" : "?"}limit=${ALL_PAGE_SIZE}`;
+  }
   const body = input.data !== undefined ? await readApiBody(input.data) : undefined;
 
   const first = await client.request({ method, url, headers, ...(body !== undefined ? { body } : {}) });
