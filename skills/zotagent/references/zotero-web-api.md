@@ -38,7 +38,7 @@ Every item `edit` changes gets the tag `Edited by Zotagent`. An item that change
 zotagent api GET items/ABCD1234                     # one item; editable fields are in .data.body.data
 zotagent api GET items/ABCD1234/children            # child notes and attachments
 zotagent api GET "items?itemKey=K1,K2,K3&limit=50"  # up to 50 items in one request
-zotagent api GET "items/top?itemType=journalArticle&limit=100" --all   # every page in one array
+zotagent api GET "items/top?itemType=journalArticle" --all   # every page in one array
 zotagent api GET "items/top?format=keys&tag=Edited by Zotagent"        # keys only, never paginated
 ```
 
@@ -69,7 +69,7 @@ Ask the user before any of these, quoting the exact items or the item count you 
 
 - **Trash — reversible, prefer it.** `zotagent api PATCH items/<key> --data '{"deleted": true}' --header "If-Unmodified-Since-Version: <version>"`. It must be a JSON boolean; `false` restores the item.
 - **Permanent delete.** `zotagent api DELETE items/<key> --header "If-Unmodified-Since-Version: <version>"` → `204`. There is no undo, and the deletion propagates to every synced device. Up to 50 at once: `DELETE "items?itemKey=K1,K2"` with the library version.
-- **Remove a tag from every item.** URL-encode the tag name first and use the encoded form in both requests: unencoded, `tags?tag=R&D` deletes the tag `R`. `t=$(jq -rn --arg v 'R&D' '$v|@uri')` gives `R%26D`. Count the items: `zotagent api GET "items?tag=$t&limit=1"` gives `Total-Results` and the library's `Last-Modified-Version`. After the user agrees: `zotagent api DELETE "tags?tag=$t" --header "If-Unmodified-Since-Version: <library version>"`.
+- **Remove a tag from every item.** URL-encode the tag name — `jq -rn --arg v 'R&D' '$v|@uri'` prints `R%26D` — and write that encoded text into both commands below; unencoded, `tags?tag=R&D` deletes the tag `R`. Count the items: `zotagent api GET "items?tag=R%26D&limit=1"` gives `Total-Results` and the library's `Last-Modified-Version`. After the user agrees: `zotagent api DELETE "tags?tag=R%26D" --header "If-Unmodified-Since-Version: <library version>"`.
 
 ## A write does not reach the index
 
