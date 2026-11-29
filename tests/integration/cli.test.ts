@@ -280,6 +280,9 @@ test("help summarizes current commands and keeps config-only overrides out of th
   assert.match(result.stdout, /s2-refs <paper> \[--limit <n>\] \[--offset <n>\]/);
   assert.match(result.stdout, /s2-citations <paper> \[--limit <n>\] \[--offset <n>\]/);
   assert.match(result.stdout, /recent \[--limit <n>\] \[--sort added\|modified\]/);
+  assert.match(result.stdout, /^Edit Zotero$/m);
+  assert.match(result.stdout, /edit --json <file\|-> \[--apply\]/);
+  assert.match(result.stdout, /api <METHOD> <path> \[--data <json\|@file\|->\] \[--header "Name: value"\] \[--all\]/);
   assert.match(result.stdout, /^Search$/m);
   assert.match(result.stdout, /search "<text>" \[--keyword \| --semantic\] \[--limit <n>\] \[--min-score <n>\] \[--tag <tag>\] \[--collection-key <key>\]/);
   assert.match(
@@ -518,6 +521,36 @@ test("add requires doi or title", () => {
     result.stdout,
     /Provide --doi <doi>, --s2-paper-id <id>, --from-url <url>, --identifier <id>, --json <file\|->, or --title <text> for add\./,
   );
+});
+
+test("edit needs --json and takes no positional arguments", () => {
+  const missing = runCli(["edit"]);
+  assert.equal(missing.status, 1);
+  assert.match(missing.stdout, /"code": "MISSING_ARGUMENT"/);
+  assert.match(missing.stdout, /Provide --json <file\|-> with the edits/);
+
+  const positional = runCli(["edit", "edits.json"]);
+  assert.equal(positional.status, 1);
+  assert.match(positional.stdout, /"code": "UNEXPECTED_ARGUMENT"/);
+
+  const noValue = runCli(["edit", "--json"]);
+  assert.equal(noValue.status, 1);
+  assert.match(noValue.stdout, /Missing value for: --json/);
+});
+
+test("api needs exactly a method and a path", () => {
+  const missing = runCli(["api", "GET"]);
+  assert.equal(missing.status, 1);
+  assert.match(missing.stdout, /"code": "MISSING_ARGUMENT"/);
+
+  const extra = runCli(["api", "GET", "items", "collections"]);
+  assert.equal(extra.status, 1);
+  assert.match(extra.stdout, /"code": "UNEXPECTED_ARGUMENT"/);
+  assert.match(extra.stdout, /Remove: collections/);
+
+  const noValue = runCli(["api", "PATCH", "items/ABCD1234", "--data"]);
+  assert.equal(noValue.status, 1);
+  assert.match(noValue.stdout, /Missing value for: --data/);
 });
 
 test("add rejects positional arguments", () => {

@@ -1,0 +1,231 @@
+import { readFile } from "node:fs/promises";
+import { text as readStreamText } from "node:stream/consumers";
+
+import { resolveConfig, type ConfigOverrides } from "./config.js";
+import type { FetchLike } from "./http.js";
+import {
+  getReadConfig,
+  getWriteConfig,
+  isInsideLibrary,
+  ZoteroApiError,
+  ZoteroClient,
+  type ZoteroResponse,
+} from "./zotero-http.js";
+
+// `zotagent api`: a raw passthrough to the configured Zotero library. It
+// exists so an agent never handles the API key — the key is added here and
+// never printed — and so the request plumbing (library prefix, API version,
+// Backoff / Retry-After) is written once instead of in every shell call.
+// It adds no semantics of its own: the body goes out as given, and the
+// response comes back as Zotero sent it.
+
+export const API_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
+export type ApiMethod = (typeof API_METHODS)[number];
+
+const BODY_METHODS = new Set<ApiMethod>(["POST", "PUT", "PATCH"]);
+
+/** Request headers the agent may not set: the key is the CLI's to add. */
+const FORBIDDEN_HEADERS = new Set(["zotero-api-key", "authorization"]);
+
+/** Response headers an agent needs to continue: versions for the next
+ *  write's precondition, paging, rate-limit hints, and a redirect target
+ *  (a file download), which the client returns instead of following. */
+const REPORTED_HEADERS = ["Last-Modified-Version", "Total-Results", "Link", "Backoff", "Retry-After", "Location"];
+
+/** Most pages `--all` follows: 1000 pages of 100 is far past any library. */
+const MAX_PAGES = 1000;
+
+export interface ApiRequestInput {
+  method: string;
+  path: string;
+  /** `--data`: inline JSON, `@<file>`, or `-` for stdin. */
+  data?: string;
+  /** `--header` values, each `Name: value`. */
+  headers?: string[];
+  /** `--all`: follow `Link: rel="next"` and concatenate the pages. */
+  all?: boolean;
+}
+
+export interface ApiResult {
+  status: number;
+  headers: Record<string, string>;
+  body: unknown;
+  /** Pages fetched, when `--all` was given. */
+  pages?: number;
+  warnings?: string[];
+}
+
+function invalid(message: string): ZoteroApiError {
+  return new ZoteroApiError("INVALID_ARGUMENT", message);
+}
+
+export function parseApiMethod(raw: string): ApiMethod {
+  const method = raw.toUpperCase();
+  if (!(API_METHODS as readonly string[]).includes(method)) {
+    throw invalid(`Unsupported method ${JSON.stringify(raw)}. Use one of: ${API_METHODS.join(", ")}.`);
+  }
+  return method as ApiMethod;
+}
+
+export function parseHeaders(values: string[]): Record<string, string> {
+  const headers: Record<string, string> = {};
+  for (const value of values) {
+    const colon = value.indexOf(":");
+    const name = colon > 0 ? value.slice(0, colon).trim() : "";
+    if (!name || /\s/u.test(name)) {
+      throw invalid(`--header must look like "Name: value". Got: ${JSON.stringify(value)}`);
+    }
+    if (FORBIDDEN_HEADERS.has(name.toLowerCase())) {
+      throw invalid(`--header cannot set ${name}: zotagent adds the API key itself.`);
+    }
+    headers[name] = value.slice(colon + 1).trim();
+  }
+  return headers;
+}
+
+async function readDataText(spec: string): Promise<string> {
+  if (spec === "-") {
+    if (process.stdin.isTTY) {
+      throw invalid("--data - requires piped stdin (no terminal input).");
+    }
+    return await readStreamText(process.stdin);
+  }
+  if (spec.startsWith("@")) {
+    const path = spec.slice(1);
+    try {
+      return await readFile(path, "utf8");
+    } catch (error) {
+      throw invalid(`Cannot read --data file ${JSON.stringify(path)}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return spec;
+}
+
+/** Read `--data` and check it is JSON; every Zotero write body is. */
+export async function readApiBody(spec: string): Promise<string> {
+  const text = await readDataText(spec);
+  if (!text.trim()) throw invalid("--data is empty.");
+  try {
+    JSON.parse(text);
+  } catch (error) {
+    throw invalid(`--data is not valid JSON (${error instanceof Error ? error.message : String(error)}).`);
+  }
+  return text;
+}
+
+function reportedHeaders(response: ZoteroResponse): Record<string, string> {
+  const headers: Record<string, string> = {};
+  for (const name of REPORTED_HEADERS) {
+    const value = response.headers.get(name);
+    if (value !== null) headers[name] = value;
+  }
+  return headers;
+}
+
+function parseBody(response: ZoteroResponse): unknown {
+  if (!response.text) return null;
+  const contentType = response.headers.get("Content-Type") ?? "";
+  if (contentType.includes("json")) {
+    try {
+      return JSON.parse(response.text);
+    } catch {
+      return response.text;
+    }
+  }
+  return response.text;
+}
+
+function nextLink(response: ZoteroResponse): string | undefined {
+  const link = response.headers.get("Link");
+  if (!link) return undefined;
+  // Match whole `<url>; rel="x"` entries rather than splitting on commas:
+  // a URL such as items?itemKey=A,B can carry commas of its own.
+  for (const match of link.matchAll(/<([^>]*)>\s*;\s*rel="?([^",;]+)"?/gu)) {
+    if (match[2] === "next") return match[1];
+  }
+  return undefined;
+}
+
+function failure(response: ZoteroResponse): ZoteroApiError {
+  const body = parseBody(response);
+  const detail = typeof body === "string" ? body.trim() : JSON.stringify(body);
+  return new ZoteroApiError(
+    "ZOTERO_API_ERROR",
+    `Zotero answered ${response.status}${detail ? `: ${detail.slice(0, 500)}` : "."}`,
+    { status: response.status, headers: reportedHeaders(response), body },
+  );
+}
+
+/** A multi-object write answers 200 even when some objects failed. */
+function failedObjectWarning(body: unknown): string[] {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return [];
+  const failed = (body as { failed?: unknown }).failed;
+  if (typeof failed !== "object" || failed === null) return [];
+  const count = Object.keys(failed).length;
+  return count > 0 ? [`${count} object(s) in this write failed; see body.failed.`] : [];
+}
+
+export async function runApi(
+  input: ApiRequestInput,
+  overrides: ConfigOverrides = {},
+  fetchImpl: FetchLike = fetch,
+  sleep?: (ms: number) => Promise<void>,
+): Promise<ApiResult> {
+  const method = parseApiMethod(input.method);
+  const headers = parseHeaders(input.headers ?? []);
+  if (input.data !== undefined && !BODY_METHODS.has(method)) {
+    throw invalid(`${method} takes no --data.`);
+  }
+  if (input.data === undefined && BODY_METHODS.has(method)) {
+    throw invalid(`${method} needs a JSON body: pass --data '<json>', --data @<file>, or --data - for stdin.`);
+  }
+  if (input.all && method !== "GET") {
+    throw invalid("--all only works with GET.");
+  }
+
+  const config = resolveConfig(overrides);
+  const credentials = method === "GET" ? getReadConfig(config) : getWriteConfig(config);
+  const client = new ZoteroClient(credentials, fetchImpl, sleep);
+  const url = client.url(input.path);
+  const body = input.data !== undefined ? await readApiBody(input.data) : undefined;
+
+  const first = await client.request({ method, url, headers, ...(body !== undefined ? { body } : {}) });
+  if (first.status >= 400) throw failure(first);
+  const firstBody = parseBody(first);
+
+  if (!input.all) {
+    const warnings = failedObjectWarning(firstBody);
+    return {
+      status: first.status,
+      headers: reportedHeaders(first),
+      body: firstBody,
+      ...(warnings.length > 0 ? { warnings } : {}),
+    };
+  }
+
+  if (!Array.isArray(firstBody)) {
+    throw invalid("--all needs a response that is a JSON array (a multi-object GET such as items or collections).");
+  }
+  const rows: unknown[] = [...firstBody];
+  let pages = 1;
+  let last = first;
+  for (let next = nextLink(first); next !== undefined; next = nextLink(last)) {
+    if (!isInsideLibrary(credentials, next)) {
+      throw new ZoteroApiError("ZOTERO_API_ERROR", `Zotero pointed the next page outside the library: ${next}`);
+    }
+    if (pages >= MAX_PAGES) {
+      throw new ZoteroApiError("ZOTERO_API_ERROR", `--all stopped after ${MAX_PAGES} pages; narrow the request.`);
+    }
+    last = await client.request({ method, url: next, headers });
+    if (last.status >= 400) throw failure(last);
+    const page = parseBody(last);
+    if (!Array.isArray(page)) {
+      throw new ZoteroApiError("ZOTERO_API_ERROR", `Page ${pages + 1} of ${next} is not a JSON array.`);
+    }
+    rows.push(...page);
+    pages += 1;
+  }
+  // The pages are already followed; a Link header here would invite a repeat.
+  const { Link: _followed, ...headersOut } = reportedHeaders(first);
+  return { status: first.status, headers: headersOut, body: rows, pages };
+}

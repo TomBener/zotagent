@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/TomBener/zotagent/blob/main/LICENSE)
 [![Node.js](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2FTomBener%2Fzotagent%2Fmain%2Fpackage.json&query=%24.engines.node&label=Node.js&color=339933&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 
-`zotagent` is a Zotero CLI for AI agents. It builds a local full-text index of your Zotero attachments (PDF, EPUB, HTML, TXT) for keyword and semantic search, and wraps the Zotero Web API and Semantic Scholar for adding items and following citations. Every command writes JSON to stdout, so agents can chain them.
+`zotagent` is a Zotero CLI for AI agents. It builds a local full-text index of your Zotero attachments (PDF, EPUB, HTML, TXT) for keyword and semantic search, and wraps the Zotero Web API and Semantic Scholar for adding and editing items and following citations. Every command writes JSON to stdout, so agents can chain them.
 
 ## Features
 
@@ -42,6 +42,11 @@ These three and `search-in` take `--key` as either an `itemKey` or a citation ke
 - `s2-refs` / `s2-citations` list the papers a work cites and the papers that cite it.
 - `recent` lists the items most recently added or modified, straight from the Zotero Web API.
 
+### Edit
+
+- `edit` changes fields, creators, tags, and collections on existing items from a JSON list of entries such as `{"key": "ABCD1234", "volume": "2", "addTags": ["To Read"]}`. It is a dry run by default and reports each field's old and new value; `--apply` writes the changed items in batches of 50, each with the version it was compared against, and tags them `Edited by Zotagent`. Tags and collections change through `addTags` / `removeTags` / `addCollections` / `removeCollections`, so the ones you didn't name stay.
+- `api` sends any request to your library on the Zotero Web API (`zotagent api GET items/ABCD1234`) and adds the API key itself, so an agent never handles it. `--all` follows the pages of a long listing.
+
 ## Installation
 
 ```bash
@@ -75,7 +80,7 @@ Run `zotagent config` for an interactive wizard, or edit `~/.zotagent/config.jso
 | `attachmentsRoot` | `sync`, `--attach-file` | The folder holding your attachment files: Zotero → Settings → Files and Folders → "Linked Attachment Base Directory" for linked files, usually `~/Zotero/storage` for stored ones. |
 | `dataDir` | everything that reads the index | Any folder. Put it in iCloud or Dropbox to [share the index across machines](#sharing-the-index-across-machines). |
 | `zoteroLibraryId`, `zoteroLibraryType` | Zotero Web API calls | Your userID heads the "Applications" section of [zotero.org/settings/security](https://www.zotero.org/settings/security); use `"user"`. For a group library, use `"group"` and the group ID. |
-| `zoteroApiKey` | `add`, `recent`, `--tag`, `--collection-key`, the sync tags | [zotero.org/settings/keys/new](https://www.zotero.org/settings/keys/new). Read access is enough except for `add`, which needs write access. Without a key, sync ignores the tags. |
+| `zoteroApiKey` | `add`, `edit`, `api`, `recent`, `--tag`, `--collection-key`, the sync tags | [zotero.org/settings/keys/new](https://www.zotero.org/settings/keys/new). Read access is enough except for `add`, `edit --apply`, and `api` writes, which need write access. Without a key, sync ignores the tags. |
 | `zoteroCollectionKey` | `add` (optional) | The collection new items go into: the last segment of `zotero.org/<user>/collections/<key>`. |
 | `semanticScholarApiKey` | `s2`, `s2-refs`, `s2-citations`, `add --s2-paper-id` | The "API Key Form" on [semanticscholar.org/product/api](https://www.semanticscholar.org/product/api#api-key); approval takes a few business days. |
 | `translationServerUrl` | `add --from-url`, `add --identifier` (optional) | See [below](#adding-from-a-web-page-or-identifier). |
@@ -109,6 +114,7 @@ zotagent search-in "Acemoglu" --key CMJ3N8TL
 zotagent expand --key KG326EEI --offset 18432 --radius 1500
 zotagent metadata --author "Pratt" --year 1985
 zotagent add --doi "10.1111/dech.70058"
+zotagent edit --json fixes.json            # dry run; add --apply to write
 ```
 
 ## Adding items

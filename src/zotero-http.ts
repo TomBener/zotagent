@@ -2,8 +2,9 @@ import { fetchWithTimeout, type FetchLike } from "./http.js";
 import type { AppConfig, ZoteroLibraryType } from "./types.js";
 
 // The Zotero Web API surface: credential resolution, URL and header
-// construction, and top-level item-key resolution by tag / collection.
-// Every reader and writer of api.zotero.org goes through this module.
+// construction, the request client behind `api` and `edit`, and top-level
+// item-key resolution by tag / collection. Every reader and writer of
+// api.zotero.org goes through this module.
 
 export const ZOTERO_REQUEST_TIMEOUT_MS = 30000;
 
@@ -53,6 +54,167 @@ export function zoteroJsonHeaders(apiKey?: string, extra: Record<string, string>
     ...(apiKey ? { "Zotero-API-Key": apiKey } : {}),
     ...extra,
   };
+}
+
+/** A Zotero Web API failure the CLI reports as-is: `code` becomes the error
+ *  envelope's code, `details` (status, headers, body) its details. */
+export class ZoteroApiError extends Error {
+  constructor(
+    public readonly code: string,
+    message: string,
+    public readonly details?: unknown,
+  ) {
+    super(message);
+    this.name = "ZoteroApiError";
+  }
+}
+
+const ZOTERO_API_ORIGIN = "https://api.zotero.org";
+
+/**
+ * Resolve an agent-supplied path (`items/ABCD1234`, `tags?tag=foo`) against
+ * the configured library. Anything that would leave the library prefix — an
+ * absolute URL, a leading slash, `..` segments — is refused, and so is the
+ * library's own `keys/…` route, which answers with the API key itself (and
+ * whose DELETE revokes it). The key thus never reaches another host or the
+ * output.
+ */
+export function resolveLibraryUrl(
+  config: Pick<ZoteroCredentials, "libraryId" | "libraryType">,
+  path: string,
+): string {
+  const trimmed = path.trim();
+  const base = `${libraryBaseUrl(config)}/`;
+  const refuse = (): never => {
+    throw new ZoteroApiError(
+      "INVALID_ARGUMENT",
+      `The path ${JSON.stringify(path)} is not inside the configured library. Give a path relative to it, ` +
+        "such as items/ABCD1234, items?itemKey=K1,K2, or tags?tag=foo — no leading slash, no full URL.",
+    );
+  };
+  if (!trimmed || trimmed.startsWith("/") || trimmed.startsWith("\\") || /^[a-z][a-z0-9+.-]*:/iu.test(trimmed)) {
+    return refuse();
+  }
+  const url = new URL(trimmed, base);
+  if (!isInsideLibrary(config, url.toString())) return refuse();
+  const firstSegment = url.pathname
+    .slice(new URL(base).pathname.length)
+    .split("/")
+    .find((segment) => segment.length > 0);
+  let route: string;
+  try {
+    route = decodeURIComponent(firstSegment ?? "").toLowerCase();
+  } catch {
+    return refuse();
+  }
+  if (route === "keys") {
+    throw new ZoteroApiError(
+      "INVALID_ARGUMENT",
+      "zotagent api does not reach the keys route: it would print the API key or revoke it.",
+    );
+  }
+  return url.toString();
+}
+
+/** True when `url` is an api.zotero.org URL under the configured library. */
+export function isInsideLibrary(
+  config: Pick<ZoteroCredentials, "libraryId" | "libraryType">,
+  url: string,
+): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  const basePath = new URL(`${libraryBaseUrl(config)}/`).pathname;
+  return parsed.origin === ZOTERO_API_ORIGIN && parsed.pathname.startsWith(basePath);
+}
+
+export interface ZoteroResponse {
+  status: number;
+  headers: Headers;
+  text: string;
+}
+
+export interface ZoteroRequest {
+  method: string;
+  /** Absolute api.zotero.org URL, already scoped to the library. */
+  url: string;
+  headers?: Record<string, string>;
+  body?: string;
+}
+
+const RETRYABLE_STATUSES = new Set([429, 503]);
+const MAX_RETRIES = 2;
+/** Longest Retry-After or Backoff the client waits out; a longer one fails. */
+const MAX_WAIT_SECONDS = 60;
+
+function parseSeconds(value: string | null): number | undefined {
+  if (value === null) return undefined;
+  const seconds = Number(value.trim());
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined;
+}
+
+const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * One Web API session: adds the key and API version to every request, waits
+ * out a `Backoff` header before the next request, and retries a 429 / 503
+ * that carries `Retry-After` (up to twice, each wait capped). Zotero did not
+ * process a request it answered with 429 or 503, so a retry cannot apply a
+ * write twice.
+ */
+export class ZoteroClient {
+  private notBefore = 0;
+
+  constructor(
+    readonly credentials: ZoteroCredentials,
+    private readonly fetchImpl: FetchLike = fetch,
+    private readonly sleep: (ms: number) => Promise<void> = defaultSleep,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  url(path: string): string {
+    return resolveLibraryUrl(this.credentials, path);
+  }
+
+  async request(request: ZoteroRequest): Promise<ZoteroResponse> {
+    for (let attempt = 0; ; attempt++) {
+      const wait = this.notBefore - this.now();
+      if (wait > 0) await this.sleep(wait);
+      const response = await fetchWithTimeout(
+        this.fetchImpl,
+        request.url,
+        {
+          method: request.method,
+          headers: {
+            "Zotero-API-Version": "3",
+            ...(request.body !== undefined ? { "Content-Type": "application/json" } : {}),
+            ...request.headers,
+            "Zotero-API-Key": this.credentials.apiKey,
+          },
+          ...(request.body !== undefined ? { body: request.body } : {}),
+          // A redirect (items/<key>/file → the storage host) is returned, not
+          // followed: fetch would resend Zotero-API-Key to the new host.
+          redirect: "manual",
+        },
+        ZOTERO_REQUEST_TIMEOUT_MS,
+      );
+      const backoff = parseSeconds(response.headers.get("Backoff"));
+      if (backoff !== undefined) {
+        this.notBefore = this.now() + Math.min(backoff, MAX_WAIT_SECONDS) * 1000;
+      }
+      if (RETRYABLE_STATUSES.has(response.status) && attempt < MAX_RETRIES) {
+        const retryAfter = parseSeconds(response.headers.get("Retry-After"));
+        if (retryAfter !== undefined && retryAfter <= MAX_WAIT_SECONDS) {
+          await this.sleep(retryAfter * 1000);
+          continue;
+        }
+      }
+      return { status: response.status, headers: response.headers, text: await response.text() };
+    }
+  }
 }
 
 export function normalizeTagFilters(tags: string[]): string[] {

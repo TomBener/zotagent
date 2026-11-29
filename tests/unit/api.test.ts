@@ -1,0 +1,203 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { runApi } from "../../src/api.js";
+import { resolveLibraryUrl, ZoteroApiError, ZoteroClient } from "../../src/zotero-http.js";
+
+const overrides = { zoteroLibraryId: "123456", zoteroLibraryType: "user", zoteroApiKey: "secret" };
+const BASE = "https://api.zotero.org/users/123456";
+const credentials = { apiKey: "secret", libraryId: "123456", libraryType: "user" as const };
+
+function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
+}
+
+test("api GET adds the key and API version and never returns the key", async () => {
+  let seen: Headers | undefined;
+  const result = await runApi({ method: "get", path: "items/ABCD1234" }, overrides, async (input, init) => {
+    assert.equal(String(input), `${BASE}/items/ABCD1234`);
+    seen = new Headers(init?.headers);
+    return json({ key: "ABCD1234", data: { title: "T" } }, 200, { "Last-Modified-Version": "42", "X-Other": "1" });
+  });
+  assert.equal(seen?.get("Zotero-API-Key"), "secret");
+  assert.equal(seen?.get("Zotero-API-Version"), "3");
+  assert.deepEqual(result, { status: 200, headers: { "Last-Modified-Version": "42" }, body: { key: "ABCD1234", data: { title: "T" } } });
+  assert.doesNotMatch(JSON.stringify(result), /secret/);
+});
+
+test("paths that leave the library are refused", () => {
+  for (const path of [
+    "/keys/current",
+    "https://api.zotero.org/keys/current",
+    "//evil.example/items",
+    "items/../../keys/current",
+    "%2e%2e/%2e%2e/keys/current",
+    "..",
+    "",
+    "keys/current",
+    "Keys/current",
+    "k%65ys/current",
+    "items/../keys/current",
+  ]) {
+    assert.throws(() => resolveLibraryUrl(credentials, path), ZoteroApiError, path);
+  }
+  assert.equal(resolveLibraryUrl(credentials, "tags?tag=Edited by Zotagent"), `${BASE}/tags?tag=Edited%20by%20Zotagent`);
+  assert.equal(
+    resolveLibraryUrl({ ...credentials, libraryType: "group" }, "collections"),
+    "https://api.zotero.org/groups/123456/collections",
+  );
+});
+
+test("api returns a redirect instead of following it with the key", async () => {
+  let redirect: RequestRedirect | undefined;
+  const result = await runApi({ method: "GET", path: "items/ABCD1234/file" }, overrides, async (_input, init) => {
+    redirect = init?.redirect;
+    return new Response(null, { status: 302, headers: { Location: "https://storage.example/file?sig=1" } });
+  });
+  assert.equal(redirect, "manual");
+  assert.deepEqual(result, { status: 302, headers: { Location: "https://storage.example/file?sig=1" }, body: null });
+});
+
+test("api returns text bodies as text", async () => {
+  const result = await runApi({ method: "GET", path: "items/top?format=keys" }, overrides, async () =>
+    new Response("K1\nK2\n", { status: 200, headers: { "Content-Type": "text/plain" } }),
+  );
+  assert.equal(result.body, "K1\nK2\n");
+});
+
+test("api fails on a 4xx with the status, headers, and body in details", async () => {
+  await assert.rejects(
+    runApi(
+      { method: "DELETE", path: "items/ABCD1234" },
+      overrides,
+      async () => new Response("If-Unmodified-Since-Version not provided", { status: 428 }),
+    ),
+    (error: unknown) => {
+      assert.ok(error instanceof ZoteroApiError);
+      assert.equal(error.code, "ZOTERO_API_ERROR");
+      assert.match(error.message, /^Zotero answered 428: If-Unmodified-Since-Version not provided/);
+      assert.deepEqual(error.details, { status: 428, headers: {}, body: "If-Unmodified-Since-Version not provided" });
+      return true;
+    },
+  );
+});
+
+test("api sends a JSON body and the extra headers given", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "zotagent-api-"));
+  const file = join(dir, "body.json");
+  writeFileSync(file, '{"volume":"2"}');
+  let request: { method?: string; body?: unknown; headers: Headers } | undefined;
+  await runApi(
+    { method: "PATCH", path: "items/ABCD1234", data: `@${file}`, headers: ["If-Unmodified-Since-Version: 12"] },
+    overrides,
+    async (_input, init) => {
+      request = { method: init?.method, body: init?.body, headers: new Headers(init?.headers) };
+      return new Response(null, { status: 204 });
+    },
+  );
+  assert.equal(request?.method, "PATCH");
+  assert.equal(request?.body, '{"volume":"2"}');
+  assert.equal(request?.headers.get("If-Unmodified-Since-Version"), "12");
+  assert.equal(request?.headers.get("Content-Type"), "application/json");
+});
+
+test("api checks the body and headers before sending anything", async () => {
+  const neverCalled: typeof fetch = async () => {
+    throw new Error("no request expected");
+  };
+  const cases: Array<[Parameters<typeof runApi>[0], RegExp]> = [
+    [{ method: "POST", path: "items" }, /needs a JSON body/],
+    [{ method: "GET", path: "items", data: "{}" }, /GET takes no --data/],
+    [{ method: "PATCH", path: "items/ABCD1234", data: "{not json" }, /not valid JSON/],
+    [{ method: "PATCH", path: "items/ABCD1234", data: "@/no/such/file.json" }, /Cannot read --data file/],
+    [{ method: "GET", path: "items", headers: ["Zotero-API-Key: other"] }, /cannot set Zotero-API-Key/],
+    [{ method: "GET", path: "items", headers: ["no colon"] }, /Name: value/],
+    [{ method: "POST", path: "items", data: "[]", all: true }, /--all only works with GET/],
+    [{ method: "FETCH", path: "items" }, /Unsupported method/],
+  ];
+  for (const [input, message] of cases) {
+    await assert.rejects(runApi(input, overrides, neverCalled), (error: unknown) => {
+      assert.ok(error instanceof ZoteroApiError, String(error));
+      assert.equal(error.code, "INVALID_ARGUMENT");
+      assert.match(error.message, message);
+      return true;
+    });
+  }
+});
+
+test("api warns when a multi-object write reports failed objects", async () => {
+  const result = await runApi({ method: "POST", path: "items", data: "[{}]" }, overrides, async () =>
+    json({ successful: {}, unchanged: {}, failed: { "0": { code: 400, message: "bad" } } }),
+  );
+  assert.deepEqual(result.warnings, ["1 object(s) in this write failed; see body.failed."]);
+});
+
+test("api --all follows the next links and concatenates the pages", async () => {
+  const urls: string[] = [];
+  const result = await runApi({ method: "GET", path: "items?limit=2", all: true }, overrides, async (input) => {
+    const url = String(input);
+    urls.push(url);
+    if (url === `${BASE}/items?limit=2`) {
+      return json([1, 2], 200, { "Total-Results": "5", Link: `<${BASE}/items?limit=2&start=2>; rel="next", <${BASE}/items?limit=2&start=4>; rel="last"` });
+    }
+    if (url === `${BASE}/items?limit=2&start=2`) {
+      return json([3, 4], 200, { Link: `<${BASE}/items?limit=2&start=4>; rel="next"` });
+    }
+    return json([5]);
+  });
+  assert.deepEqual(result.body, [1, 2, 3, 4, 5]);
+  assert.equal(result.pages, 3);
+  assert.deepEqual(result.headers, { "Total-Results": "5" });
+  assert.equal(urls.length, 3);
+});
+
+test("api --all refuses a next link outside the library", async () => {
+  await assert.rejects(
+    runApi({ method: "GET", path: "items", all: true }, overrides, async () =>
+      json([1], 200, { Link: '<https://evil.example/items?start=1>; rel="next"' }),
+    ),
+    /outside the library/,
+  );
+});
+
+test("the client retries a 429 after Retry-After and waits out Backoff", async () => {
+  const sleeps: number[] = [];
+  let calls = 0;
+  let clock = 0;
+  const client = new ZoteroClient(
+    credentials,
+    async () => {
+      calls += 1;
+      if (calls === 1) return new Response("slow down", { status: 429, headers: { "Retry-After": "3" } });
+      return new Response("[]", { status: 200, headers: { Backoff: "5" } });
+    },
+    async (ms) => {
+      sleeps.push(ms);
+      clock += ms;
+    },
+    () => clock,
+  );
+  const first = await client.request({ method: "GET", url: `${BASE}/items` });
+  assert.equal(first.status, 200);
+  assert.deepEqual(sleeps, [3000]);
+  await client.request({ method: "GET", url: `${BASE}/items` });
+  assert.deepEqual(sleeps, [3000, 5000]);
+});
+
+test("the client gives up on a 429 after two retries", async () => {
+  let calls = 0;
+  const client = new ZoteroClient(
+    credentials,
+    async () => {
+      calls += 1;
+      return new Response("slow down", { status: 429, headers: { "Retry-After": "1" } });
+    },
+    async () => {},
+  );
+  const response = await client.request({ method: "GET", url: `${BASE}/items` });
+  assert.equal(response.status, 429);
+  assert.equal(calls, 3);
+});

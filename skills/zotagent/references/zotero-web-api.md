@@ -1,122 +1,81 @@
-# Zotero API — direct access
+# Editing Zotero and reading full item data
 
-For what `zotagent` doesn't cover: one item's complete field set, collection and tag discovery, and every kind of edit.
+`zotagent edit` changes fields, creators, tags, and collections on existing items. `zotagent api` sends any other request to the Zotero Web API. Both add the API key themselves, so the key never enters your shell; `zotagent help` lists their flags and output.
 
-## Reach for the CLI first
+## Reach for the right command
 
 | Need | Use |
 |---|---|
 | Full-text or metadata search, passages, citations, creating items | `zotagent` commands — see SKILL.md |
-| One item's complete editable JSON (DOI, volume, pages, URL, tags, collections, dates) | `GET $ZLIB/items/<key>` |
-| Collection keys and names, the library's tag list | `GET $ZLIB/collections`, `GET $ZLIB/tags` |
-| Any edit: fields, tags, collections, notes, trashing | The recipes below |
+| Change fields, creators, tags, or collections on one item or thousands | `zotagent edit` |
+| One item's complete JSON (DOI, volume, pages, creators with their field mode, tags, collections, dates) | `zotagent api GET items/<key>` |
+| Collection keys and names, the library's tag list | `zotagent api GET collections`, `zotagent api GET tags --all` |
+| Child notes, trashing, deleting, removing a tag library-wide, anything `edit` refuses | `zotagent api` with the rules below |
 
-The API is the escape hatch, not a second search engine. `zotagent search` and `zotagent metadata` read a local index built for this library — pulling items through the API to search them yourself is slower, rate-limited, and skips the CJK folding and passage extraction the index provides.
+The API is the escape hatch, not a second search engine. `zotagent search` and `zotagent metadata` read a local index built for this library — pulling items through the API to search them yourself is slower and skips the CJK folding and passage extraction the index provides. Reach for `api GET … --all` when a check needs Zotero's own fields across the library (volume, issue, pages, DOI, the creator field mode, thesisType), which `metadata` does not return.
 
-## Prelude
+## `edit`: dry run, show the user, apply
 
-Shell state doesn't survive between tool calls. Start every block with this:
+1. Write the edits as a JSON array, one entry per item: `{"key": "ABCD1234", "volume": "2", "addTags": ["To Read"]}`.
+2. Run `zotagent edit --json edits.json`. It writes nothing and reports each changed field's old and new value.
+3. Show the user what will change — for a large batch, the count and a sample — and fix any `error` entries.
+4. Run the same command with `--apply`, then read `data.summary` and every `error` entry before reporting success.
 
-```bash
-cfg=~/.zotagent/config.json
-ZKEY=${ZOTAGENT_ZOTERO_API_KEY:-${ZOTERO_API_KEY:-$(jq -r .zoteroApiKey "$cfg")}}
-ZID=${ZOTAGENT_ZOTERO_LIBRARY_ID:-${ZOTERO_LIBRARY_ID:-$(jq -r .zoteroLibraryId "$cfg")}}
-ZTYPE=${ZOTAGENT_ZOTERO_LIBRARY_TYPE:-${ZOTERO_LIBRARY_TYPE:-$(jq -r .zoteroLibraryType "$cfg")}}
-ZLIB="https://api.zotero.org/$([ "$ZTYPE" = group ] && echo groups || echo users)/$ZID"
-zot()  { curl -sS -H "Zotero-API-Key: $ZKEY" -H "Zotero-API-Version: 3" "$@"; }
-zotw() { zot -H "Content-Type: application/json" -w '\n%{http_code}\n' "$@"; }
-```
+What an entry can hold:
 
-Keep the key out of every byte you emit. The shell expands `$ZKEY` into the header, so the command itself stays safe to print — keep it that way: no `echo "$ZKEY"`, no `curl -v` (it prints request headers), no `key=` query parameter, no copying the key into a script or JSON body. Debug a failing request by re-checking the URL and the JSON, never by printing the header.
+- **A string field** is set to the value given; `""` clears it. The field must belong to the item's type, or that item fails with `INVALID_FIELD`. A child attachment's `path` and `title` are fields like any other.
+- **`creators`** replaces the whole list. Write a one-field name as `{"creatorType": "author", "name": "袁振杰"}` and a two-field one as `{"creatorType": "author", "lastName": "Doe", "firstName": "Jane"}`.
+- **Tags and collections** change only through `addTags` / `removeTags` / `addCollections` / `removeCollections`, so the ones you didn't name stay.
+- `itemType`, `parentItem`, `deleted`, `relations`, and the version and date fields are refused; use `api` for them.
 
-## Reads
+Every item `edit` changes gets the tag `Edited by Zotagent`. An item that changed between the fetch and the write is fetched and written once more; a second conflict comes back as `VERSION_CONFLICT`. A `REQUEST_FAILED` item hit a failed request; when its message says the write got no answer, it may have been saved, so run the dry run again to see what is left.
 
-```bash
-zot "$ZLIB/items/$ITEM"                    # one item; editable fields are in .data
-zot "$ZLIB/items/$ITEM/children"           # child notes and attachments
-zot "$ZLIB/items?itemKey=K1,K2,K3"         # up to 50 items in one request
-zot "$ZLIB/collections"                    # key, name, parentCollection for each
-zot "$ZLIB/collections/$COLL/items/top"
-zot "$ZLIB/tags"                           # every tag in the library
-zot "$ZLIB/items/$ITEM/tags"
-zot "$ZLIB/items/top?sort=dateModified&direction=desc&limit=10"
-```
-
-Useful parameters: `format=keys` (newline-separated keys, never paginated), `format=csljson|bibtex|ris` (export), `itemType=book || journalArticle`, `tag=foo&tag=bar` (AND) / `tag=-foo` (NOT), `q=` with `qmode=everything`, `includeTrashed=1`, `since=<version>`.
-
-`limit` caps at 100. When the `Total-Results` header exceeds what you received, walk `start` or follow the `Link` header's `rel="next"` URL.
-
-Stay at 4 concurrent requests or fewer. Honor `Backoff: <seconds>` on any response and `Retry-After` on `429` / `503`.
-
-## Edits: read, modify, write
-
-Every edit fetches the item, changes the JSON, and sends it back with the version it just read. The version is the precondition that stops you from overwriting a change you never saw.
+## `api`: requests `edit` does not cover
 
 ```bash
-item=$(zot "$ZLIB/items/$ITEM")
-ver=$(jq -r .version <<<"$item")
-body=$(jq -c '{DOI: "10.1111/dech.70058", volume: "56"}' <<<"$item")
-zotw -X PATCH -H "If-Unmodified-Since-Version: $ver" -d "$body" "$ZLIB/items/$ITEM"
+zotagent api GET items/ABCD1234                     # one item; editable fields are in .data.body.data
+zotagent api GET items/ABCD1234/children            # child notes and attachments
+zotagent api GET "items?itemKey=K1,K2,K3&limit=50"  # up to 50 items in one request
+zotagent api GET "items/top?itemType=journalArticle&limit=100" --all   # every page in one array
+zotagent api GET "items/top?format=keys&tag=Edited by Zotagent"        # keys only, never paginated
 ```
 
-`204` means it worked. On `412` the item changed underneath you — re-fetch and redo the edit on the fresh copy, once. A second `412` means something else is writing to the library (a sync in progress); stop and tell the user.
+`<path>` is relative to the library. URL-encode a query value that holds `&`, `#`, or `+`. Useful parameters: `format=keys` (newline-separated keys), `format=csljson|bibtex|ris` (export), `itemType=book || journalArticle`, `tag=foo&tag=bar` (AND) / `tag=-foo` (NOT), `q=` with `qmode=everything`, `includeTrashed=1`, `since=<version>`. `limit` caps at 100; `--all` follows the pages. Run `api` calls one at a time: zotagent waits out Zotero's `Backoff` and `Retry-After` within a call, not across parallel ones.
 
-Four rules decide whether an edit is safe:
+### Writes through `api`
+
+Four rules decide whether a write is safe:
 
 1. **PATCH, not PUT.** PATCH touches only the properties you send. PUT replaces the whole item: every field you omit is erased, and an omitted `deleted` even pulls the item back out of the trash.
-2. **Arrays replace, they don't append.** `tags`, `collections`, and `creators` are complete lists. Adding one tag means sending the existing tags *plus* the new one — send only the new one and the rest are gone. Build the array with `jq` from the copy you just fetched, as the recipes below do.
-3. **Send fields the item type actually has.** `curl -s "https://api.zotero.org/items/new?itemType=book"` returns the empty template for a type; anything outside it comes back `400` with the reason (`'issue' is not a valid field for type 'book'`). Changing `itemType` on an existing item drops the fields the new type lacks.
-4. **Mark your edits.** Add the tag `Edited by Zotagent` in the same PATCH, matching the `Added by Zotagent` tag that `zotagent add` writes. It is the only trace of what an agent touched.
+2. **Arrays replace, they don't append.** `tags`, `collections`, and `creators` are complete lists: send the existing entries plus the new one, built from the copy you just fetched.
+3. **Send the version you read.** Pass `--header "If-Unmodified-Since-Version: <version>"` from the item's `version` (or the library's `Last-Modified-Version` for a library-wide request). `412` means something changed underneath you: fetch again and redo the change once. A second `412` means something else is writing (a Zotero sync); stop and tell the user.
+4. **Mark your edits** with the tag `Edited by Zotagent` in the same write, as `edit` does. It is the only trace of what an agent touched.
 
-## Recipes
-
-Add a tag, keeping the existing ones:
-
-```bash
-item=$(zot "$ZLIB/items/$ITEM"); ver=$(jq -r .version <<<"$item")
-body=$(jq -c '{tags: ([.data.tags[], {tag:"To Read"}, {tag:"Edited by Zotagent"}] | unique_by(.tag))}' <<<"$item")
-zotw -X PATCH -H "If-Unmodified-Since-Version: $ver" -d "$body" "$ZLIB/items/$ITEM"
-```
-
-Remove a tag — same shape, different `jq`:
-
-```bash
-body=$(jq -c '{tags: [.data.tags[] | select(.tag != "To Read")]}' <<<"$item")
-```
-
-File into a collection (get the key from `GET $ZLIB/collections`):
-
-```bash
-body=$(jq -c '{collections: (.data.collections + ["ABCD1234"] | unique)}' <<<"$item")
-```
+A multi-object `POST items` answers `200` even when objects failed: read `data.body.successful` / `unchanged` / `failed`, keyed by array index (`data.warnings` counts the failures). `curl -s "https://api.zotero.org/items/new?itemType=book"` returns the empty template for a type — no key needed.
 
 Attach a child note. The body is HTML, and notes are created, not patched:
 
 ```bash
-zotw -X POST -d '[{"itemType":"note","parentItem":"'"$ITEM"'","note":"<p>Summary…</p>","tags":[{"tag":"Edited by Zotagent"}]}]' "$ZLIB/items"
+zotagent api POST items --data '[{"itemType":"note","parentItem":"ABCD1234","note":"<p>Summary…</p>","tags":[{"tag":"Edited by Zotagent"}]}]'
 ```
-
-Batch up to 50 items: POST an array to `$ZLIB/items` with each object carrying its own `key` and `version`. POST follows PATCH semantics — omitted properties are left alone.
-
-Multi-object writes return `200` even when individual objects fail. Read the response's `successful` / `unchanged` / `failed` maps, keyed by array index, before reporting success.
 
 ## Deleting
 
-Ask the user before any of these, quoting the exact items you are about to remove.
+Ask the user before any of these, quoting the exact items or the item count you are about to remove.
 
-- **Trash — reversible, prefer it.** `PATCH {"deleted": true}` with the version precondition, exactly like any other edit. It must be a JSON boolean; `false` restores the item.
-- **Permanent delete.** `zot -X DELETE -H "If-Unmodified-Since-Version: $ver" "$ZLIB/items/$ITEM"` → `204`. A `428` means the header is missing. There is no undo, and the deletion propagates to every synced device.
-- Up to 50 at once: `DELETE $ZLIB/items?itemKey=K1,K2` with the *library* version.
+- **Trash — reversible, prefer it.** `zotagent api PATCH items/<key> --data '{"deleted": true}' --header "If-Unmodified-Since-Version: <version>"`. It must be a JSON boolean; `false` restores the item.
+- **Permanent delete.** `zotagent api DELETE items/<key> --header "If-Unmodified-Since-Version: <version>"` → `204`. There is no undo, and the deletion propagates to every synced device. Up to 50 at once: `DELETE "items?itemKey=K1,K2"` with the library version.
+- **Remove a tag from every item.** Count the items first: `zotagent api GET "items?tag=<tag>&limit=1"` gives `Total-Results` and the library's `Last-Modified-Version`. After the user agrees: `zotagent api DELETE "tags?tag=<url-encoded tag>" --header "If-Unmodified-Since-Version: <library version>"`.
 
-## An API write does not reach the index
+## A write does not reach the index
 
-Editing through the API changes Zotero, not zotagent's local view. `zotagent metadata` keeps reporting the old values until `bibliographyJsonPath` is re-exported, and the full-text index is untouched. Confirm a write landed by re-fetching the item, or with `zotagent recent --sort modified` — not with `zotagent metadata`.
+Editing Zotero changes Zotero, not zotagent's local view. `zotagent metadata` keeps reporting the old values until `bibliographyJsonPath` is re-exported, and the full-text index is untouched. Confirm a write landed with `edit`'s results, by fetching the item, or with `zotagent recent --sort modified` — not with `zotagent metadata`.
 
 ## Local API — faster reads, no key
 
-When Zotero is running with Settings → Advanced → "Allow other applications on this computer to communicate with Zotero" enabled, the same read endpoints are served from the local database at `http://localhost:23119/api/users/0/…`: no API key, no rate limit, no pagination cap, works offline. `403` means the preference is off; a connection failure means Zotero isn't running. Fall back to the Web API either way.
+When Zotero is running with Settings → Advanced → "Allow other applications on this computer to communicate with Zotero" enabled, the same read endpoints are served from the local database at `http://localhost:23119/api/users/0/…` (plain `curl`): no rate limit, no pagination cap, works offline. `403` means the preference is off; a connection failure means Zotero isn't running. Fall back to `zotagent api` either way.
 
-Versions from the local API are local (Zotero 10+) and unrelated to Web API versions. Take the version for a write from the same API you write to — a local version used as a Web API precondition is meaningless.
+Versions from the local API are local and unrelated to Web API versions. Take the version for a write from the Web API — a local version used as a Web API precondition is meaningless.
 
 ## Official documentation
 

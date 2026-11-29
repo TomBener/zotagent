@@ -104,6 +104,20 @@ tests, commits, and reviews — one name per concept.
   through `fetchSemanticScholarJson`, which retries HTTP 429 with
   `Retry-After` and fails as `RATE_LIMITED` once retries run out.
 
+## Edit
+
+- **Edit batch** — the pipeline behind `zotagent edit`: each entry (an item
+  key plus the values to set) is fetched in chunks of 50, diffed against
+  Zotero's copy, and — with `--apply` — written back carrying the version it
+  was diffed against. Dry run and apply share the fetch→diff path. Tags and
+  collections change only through add/remove lists, never by sending a whole
+  array. Lives in `src/edit.ts`.
+- **Zotero client** — `ZoteroClient` in `src/zotero-http.ts`: the request
+  path behind `edit` and `api`. It adds the key and API version, refuses a
+  path outside the configured library, waits out `Backoff`, and retries a
+  429 / 503 that carries `Retry-After`. `zotagent api` is a thin passthrough
+  over it (`src/api.ts`).
+
 ## Search
 
 - **Keyword index** — the FTS5 sqlite index over manifest blocks.

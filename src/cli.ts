@@ -3,10 +3,12 @@
 import { readFileSync } from "node:fs";
 
 import { runAdd, runAddJson, type AddRequest } from "./add.js";
+import { runApi } from "./api.js";
 import { BOOLEAN_FLAGS, COMMAND_FLAG_ALLOWLIST, GLOBAL_BOOLEAN_FLAGS, GLOBAL_OVERRIDE_FLAGS, helpText } from "./cli-spec.js";
 import { ConfigCommandError, runConfigCommand } from "./config-command.js";
 import { getDataPaths, resolveConfig, type ConfigOverrides } from "./config.js";
 import { diagnoseExtraction } from "./diagnose.js";
+import { runEdit } from "./edit.js";
 import {
   IndexEmptyError,
   SemanticIndexMismatchError,
@@ -40,6 +42,7 @@ import {
   normalizeCollectionFilters,
   normalizeTagFilters,
   resolveItemKeyFilter,
+  ZoteroApiError,
   ZoteroLookupError,
 } from "./zotero-http.js";
 
@@ -611,6 +614,65 @@ async function main(): Promise<void> {
         return;
       }
 
+      case "edit": {
+        if (parsed.positionals.length > 1) {
+          emitError("UNEXPECTED_ARGUMENT", "edit does not accept positional arguments. Pass the edits with --json <file|->.");
+          return;
+        }
+        if (parsed.flags.json === true) {
+          emitError("INVALID_ARGUMENT", "Missing value for: --json");
+          return;
+        }
+        const editSource = getStringFlag(parsed.flags, "json");
+        if (!editSource) {
+          emitError("MISSING_ARGUMENT", "Provide --json <file|-> with the edits. Use: zotagent edit --json <file|-> [--apply]");
+          return;
+        }
+        try {
+          emitOk(await runEdit(editSource, { apply: getBooleanFlag(parsed.flags, "apply") }, overrides));
+        } catch (error) {
+          if (error instanceof JsonInputError) {
+            emitError("INVALID_ARGUMENT", error.message, error.details);
+            return;
+          }
+          throw error;
+        }
+        return;
+      }
+
+      case "api": {
+        const [, method, path, ...extra] = parsed.positionals;
+        if (!method || !path) {
+          emitError(
+            "MISSING_ARGUMENT",
+            "Provide a method and a library path. Use: zotagent api <GET|POST|PUT|PATCH|DELETE> <path> [--data <json|@file|->]",
+          );
+          return;
+        }
+        if (extra.length > 0) {
+          emitError("UNEXPECTED_ARGUMENT", `api takes exactly a method and a path. Remove: ${extra.join(" ")}`);
+          return;
+        }
+        const missingApiValues = ["data", "header"].filter((flag) => parsed.flags[flag] === true);
+        if (missingApiValues.length > 0) {
+          emitError("INVALID_ARGUMENT", `Missing value for: ${missingApiValues.map((flag) => `--${flag}`).join(", ")}`);
+          return;
+        }
+        const body = getStringFlag(parsed.flags, "data");
+        const data = await runApi(
+          {
+            method,
+            path,
+            ...(body !== undefined ? { data: body } : {}),
+            headers: getStringListFlag(parsed.flags, "header"),
+            all: getBooleanFlag(parsed.flags, "all"),
+          },
+          overrides,
+        );
+        emitOk(data);
+        return;
+      }
+
       case "s2": {
         const query = positionalText(parsed.positionals);
         if (!query) {
@@ -1113,7 +1175,7 @@ async function main(): Promise<void> {
       );
       return;
     }
-    if (error instanceof SemanticScholarError) {
+    if (error instanceof SemanticScholarError || error instanceof ZoteroApiError) {
       emitError(error.code, error.message, error.details);
       return;
     }

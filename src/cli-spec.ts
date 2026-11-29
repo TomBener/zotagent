@@ -52,6 +52,8 @@ export const COMMAND_FLAGS: Record<string, ReadonlyArray<FlagSpec>> = {
   "s2-refs": [{ name: "limit" }, { name: "offset" }],
   "s2-citations": [{ name: "limit" }, { name: "offset" }],
   recent: [{ name: "limit" }, { name: "sort" }],
+  edit: [{ name: "json" }, { name: "apply", boolean: true }],
+  api: [{ name: "data" }, { name: "header" }, { name: "all", boolean: true }],
   search: [
     { name: "keyword", boolean: true },
     { name: "semantic", boolean: true },
@@ -353,5 +355,48 @@ Add to Zotero
       year, type, dateAdded, and dateModified.
         --limit <n>                 Return up to n items. Default: 10. Max: 100.
         --sort added|modified       Sort by dateAdded (default) or dateModified.
+
+Edit Zotero
+  edit --json <file|-> [--apply]
+      Change fields, creators, tags, and collections on existing Zotero items. The input is
+      one JSON object or an array of them, one per item:
+        {"key": "ABCD1234", "volume": "12", "pages": "97-102, 128",
+         "creators": [{"creatorType": "author", "name": "袁振杰"}],
+         "addTags": ["To Read"], "removeTags": ["old tag"],
+         "addCollections": ["COLL1234"], "removeCollections": ["COLL5678"]}
+      A string field is set to the value given ("" clears it) and must be a field of the
+      item's type. creators replaces the whole list. Tags and collections change only through
+      the four add/remove lists. An entry may not set itemType, parentItem, linkMode, deleted,
+      relations, version, or the date-added/modified fields; use \`zotagent api\` for those.
+      Without --apply, edit is a dry run: it fetches the items and reports each changed
+      field's old and new value. With --apply it writes the changed items in batches of 50,
+      each with the version it was compared against; an item that changed in the meantime is
+      fetched, compared, and written once more. Every changed item gets the tag
+      "Edited by Zotagent". data.results lines up with the input, each with a status
+      (would-change, changed, unchanged, or error); data.summary counts them. Per-item error
+      codes: INVALID_INPUT, NOT_FOUND, INVALID_FIELD, WRITE_FAILED, VERSION_CONFLICT,
+      REQUEST_FAILED (a request failed; its message says when the write may have been saved).
+        --json <file|->             Read the edits from a file or stdin (use '-').
+        --apply                     Write the changes. Default: dry run; nothing is written.
+
+  api <METHOD> <path> [--data <json|@file|->] [--header "Name: value"] [--all]
+      Send one request to the configured library on the Zotero Web API. zotagent adds the
+      API key and API version; the key never appears in the output. <METHOD> is GET, POST,
+      PUT, PATCH, or DELETE. <path> is relative to the library (items/ABCD1234,
+      items?itemKey=K1,K2, collections, tags?tag=foo) and cannot point outside it or at the
+      library's keys route. A redirect is returned, not followed: a file download answers 302
+      with the storage URL in data.headers.Location.
+      Returns data.status, data.headers (Last-Modified-Version, Total-Results, Link, Backoff,
+      Retry-After, Location, when present), and data.body (parsed JSON, or text such as
+      format=keys).
+      A status of 400 or above fails with ZOTERO_API_ERROR, its details holding status,
+      headers, and body. A multi-object write answers 200 even when objects failed: read
+      data.body.failed, and data.warnings counts them. A 429 or 503 with Retry-After is
+      retried up to twice.
+        --data <json|@file|->       JSON body for POST, PUT, and PATCH: inline, @ a file, or - for stdin.
+        --header "Name: value"      Add a request header, e.g. "If-Unmodified-Since-Version: 1234".
+                                    Repeatable. Cannot set Zotero-API-Key.
+        --all                       GET only: follow the Link rel="next" pages and return one
+                                    array; data.pages counts the pages.
 `;
 }
