@@ -40,9 +40,18 @@ export function getWriteConfig(config: AppConfig): ZoteroCredentials {
   };
 }
 
+/** Zotero user and group IDs are numbers. Anything else (`..`, say) would
+ *  let the library prefix itself point somewhere else. */
+const LIBRARY_ID_PATTERN = /^\d+$/u;
+
 export function libraryBaseUrl(config: Pick<ZoteroCredentials, "libraryId" | "libraryType">): string {
+  if (!LIBRARY_ID_PATTERN.test(config.libraryId)) {
+    throw new Error(
+      `zoteroLibraryId must be the numeric ID of the user or group library. Got: ${JSON.stringify(config.libraryId)}`,
+    );
+  }
   const prefix = config.libraryType === "group" ? "groups" : "users";
-  return `https://api.zotero.org/${prefix}/${encodeURIComponent(config.libraryId)}`;
+  return `https://api.zotero.org/${prefix}/${config.libraryId}`;
 }
 
 /** Standard JSON headers for the Zotero Web API (v3). */
@@ -95,40 +104,44 @@ export function resolveLibraryUrl(
   if (!trimmed || trimmed.startsWith("/") || trimmed.startsWith("\\") || /^[a-z][a-z0-9+.-]*:/iu.test(trimmed)) {
     return refuse();
   }
-  const url = new URL(trimmed, base);
-  if (!isInsideLibrary(config, url.toString())) return refuse();
-  const firstSegment = url.pathname
-    .slice(new URL(base).pathname.length)
-    .split("/")
-    .find((segment) => segment.length > 0);
-  let route: string;
-  try {
-    route = decodeURIComponent(firstSegment ?? "").toLowerCase();
-  } catch {
-    return refuse();
-  }
-  if (route === "keys") {
+  const url = new URL(trimmed, base).toString();
+  const verdict = classifyLibraryUrl(config, url);
+  if (verdict === "keys") {
     throw new ZoteroApiError(
       "INVALID_ARGUMENT",
       "zotagent api does not reach the keys route: it would print the API key or revoke it.",
     );
   }
-  return url.toString();
+  return verdict === "ok" ? url : refuse();
 }
 
-/** True when `url` is an api.zotero.org URL under the configured library. */
-export function isInsideLibrary(
+/** True when `url` may carry the key: an api.zotero.org URL under the
+ *  configured library, outside its keys route. */
+export function isLibraryUrl(config: Pick<ZoteroCredentials, "libraryId" | "libraryType">, url: string): boolean {
+  return classifyLibraryUrl(config, url) === "ok";
+}
+
+function classifyLibraryUrl(
   config: Pick<ZoteroCredentials, "libraryId" | "libraryType">,
   url: string,
-): boolean {
+): "ok" | "outside" | "keys" {
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
-    return false;
+    return "outside";
   }
   const basePath = new URL(`${libraryBaseUrl(config)}/`).pathname;
-  return parsed.origin === ZOTERO_API_ORIGIN && parsed.pathname.startsWith(basePath);
+  if (parsed.origin !== ZOTERO_API_ORIGIN || !parsed.pathname.startsWith(basePath)) return "outside";
+  const firstSegment = parsed.pathname
+    .slice(basePath.length)
+    .split("/")
+    .find((segment) => segment.length > 0);
+  try {
+    return decodeURIComponent(firstSegment ?? "").toLowerCase() === "keys" ? "keys" : "ok";
+  } catch {
+    return "outside";
+  }
 }
 
 export interface ZoteroResponse {

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { runApi } from "../../src/api.js";
-import { resolveLibraryUrl, ZoteroApiError, ZoteroClient } from "../../src/zotero-http.js";
+import { libraryBaseUrl, resolveLibraryUrl, ZoteroApiError, ZoteroClient } from "../../src/zotero-http.js";
 
 const overrides = { zoteroLibraryId: "123456", zoteroLibraryType: "user", zoteroApiKey: "secret" };
 const BASE = "https://api.zotero.org/users/123456";
@@ -49,6 +49,13 @@ test("paths that leave the library are refused", () => {
     resolveLibraryUrl({ ...credentials, libraryType: "group" }, "collections"),
     "https://api.zotero.org/groups/123456/collections",
   );
+});
+
+test("a library ID that is not a number is refused before any URL is built", () => {
+  for (const libraryId of ["..", "1/../2", "abc", "", " 123"]) {
+    assert.throws(() => libraryBaseUrl({ libraryId, libraryType: "user" }), /numeric ID/, libraryId);
+    assert.throws(() => resolveLibraryUrl({ ...credentials, libraryId }, "users/1/keys/current"), /numeric ID/, libraryId);
+  }
 });
 
 test("api returns a redirect instead of following it with the key", async () => {
@@ -186,13 +193,19 @@ test("api --all warns when the library changes while paging", async () => {
   ]);
 });
 
-test("api --all refuses a next link outside the library", async () => {
-  await assert.rejects(
-    runApi({ method: "GET", path: "items", all: true }, overrides, async () =>
-      json([1], 200, { Link: '<https://evil.example/items?start=1>; rel="next"' }),
-    ),
-    /outside the library/,
-  );
+test("api --all refuses a next link outside the library or into its keys route", async () => {
+  for (const next of ["https://evil.example/items?start=1", `${BASE}/keys/current`, `${BASE}/K%65ys/current`]) {
+    let calls = 0;
+    await assert.rejects(
+      runApi({ method: "GET", path: "items", all: true }, overrides, async () => {
+        calls += 1;
+        return json([1], 200, { Link: `<${next}>; rel="next"` });
+      }),
+      /outside the library/,
+      next,
+    );
+    assert.equal(calls, 1, next);
+  }
 });
 
 test("the client retries a 429 after Retry-After and waits out Backoff", async () => {

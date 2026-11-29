@@ -6,7 +6,7 @@ import type { FetchLike } from "./http.js";
 import {
   getReadConfig,
   getWriteConfig,
-  isInsideLibrary,
+  isLibraryUrl,
   ZoteroApiError,
   ZoteroClient,
   type ZoteroResponse,
@@ -218,7 +218,7 @@ export async function runApi(
   let pages = 1;
   let last = first;
   for (let next = nextLink(first); next !== undefined; next = nextLink(last)) {
-    if (!isInsideLibrary(credentials, next)) {
+    if (!isLibraryUrl(credentials, next)) {
       throw new ZoteroApiError("ZOTERO_API_ERROR", `Zotero pointed the next page outside the library: ${next}`);
     }
     if (pages >= MAX_PAGES) {
