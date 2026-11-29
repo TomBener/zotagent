@@ -115,8 +115,9 @@ tests, commits, and reviews — one name per concept.
   since the entry's pinned `version` — is a **version conflict**, reported,
   never overwritten. Lives in `src/edit.ts`.
 - **Zotero client** — `ZoteroClient` in `src/zotero-http.ts`: the request
-  path behind `edit` and `api`. It adds the key and API version, refuses a
-  path outside the configured library, waits out `Backoff`, and retries a
+  path behind `edit` and `api`. It adds the key and API version, refuses any
+  URL outside the configured library or into its `keys` route, returns
+  redirects instead of following them, waits out `Backoff`, and retries a
   429 / 503 that carries `Retry-After`. `zotagent api` is a thin passthrough
   over it (`src/api.ts`).
 

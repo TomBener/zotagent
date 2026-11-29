@@ -193,6 +193,17 @@ export class ZoteroClient {
   }
 
   async request(request: ZoteroRequest): Promise<ZoteroResponse> {
+    // The key goes only to the library, whoever built the URL.
+    if (!isLibraryUrl(this.credentials, request.url)) {
+      throw new ZoteroApiError("INVALID_ARGUMENT", `Refusing to send the API key outside the library: ${request.url}`);
+    }
+    // Headers match names case-insensitively, so a caller's
+    // "zotero-api-version" replaces the default instead of joining it, and
+    // the key, set last, cannot be overridden.
+    const headers = new Headers({ "Zotero-API-Version": "3" });
+    if (request.body !== undefined) headers.set("Content-Type", "application/json");
+    for (const [name, value] of Object.entries(request.headers ?? {})) headers.set(name, value);
+    headers.set("Zotero-API-Key", this.credentials.apiKey);
     for (let attempt = 0; ; attempt++) {
       const wait = this.notBefore - this.now();
       if (wait > 0) await this.sleep(wait);
@@ -201,12 +212,7 @@ export class ZoteroClient {
         request.url,
         {
           method: request.method,
-          headers: {
-            "Zotero-API-Version": "3",
-            ...(request.body !== undefined ? { "Content-Type": "application/json" } : {}),
-            ...request.headers,
-            "Zotero-API-Key": this.credentials.apiKey,
-          },
+          headers,
           ...(request.body !== undefined ? { body: request.body } : {}),
           // A redirect (items/<key>/file → the storage host) is returned, not
           // followed: fetch would resend Zotero-API-Key to the new host.

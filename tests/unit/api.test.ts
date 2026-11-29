@@ -284,6 +284,21 @@ test("the client retries a 429 after Retry-After and waits out Backoff", async (
   assert.deepEqual(sleeps, [3000, 5000]);
 });
 
+test("the client sends the key only to the library and lets a header replace a default", async () => {
+  let sent: Headers | undefined;
+  const client = new ZoteroClient(credentials, async (_input, init) => {
+    sent = new Headers(init?.headers);
+    return json([]);
+  });
+  await client.request({ method: "GET", url: `${BASE}/items`, headers: { "zotero-api-version": "2" } });
+  assert.equal(sent?.get("Zotero-API-Version"), "2");
+  assert.equal(sent?.get("Zotero-API-Key"), "secret");
+
+  for (const url of ["https://evil.example/items", `${BASE}/keys/current`, "https://api.zotero.org/users/999/items"]) {
+    await assert.rejects(client.request({ method: "GET", url }), /Refusing to send the API key/, url);
+  }
+});
+
 test("the client gives up on a 429 after two retries", async () => {
   let calls = 0;
   const client = new ZoteroClient(

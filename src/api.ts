@@ -177,6 +177,7 @@ async function send(client: ZoteroClient, request: ZoteroRequest & { method: Api
   try {
     return await client.request(request);
   } catch (error) {
+    if (error instanceof ZoteroApiError) throw error; // refused before sending
     const reason = error instanceof Error ? error.message : String(error);
     throw new ZoteroApiError(
       "REQUEST_FAILED",
