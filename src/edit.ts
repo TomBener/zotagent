@@ -390,13 +390,15 @@ async function processChunk(
     return;
   }
   if (response.status >= 400) {
+    // A 4xx is Zotero refusing the request. A 5xx can come from a gateway
+    // after Zotero saved the batch, so it proves nothing either way.
+    const detail = `(${response.status}): ${response.text.trim().slice(0, 300)}`;
+    const message =
+      response.status >= 500
+        ? `Zotero answered with a server error ${detail}. The write may or may not have been saved; run the dry run again to see what is left.`
+        : `Zotero refused the write ${detail}`;
     for (const entry of pending) {
-      results[entry.index] = errorResult(
-        entry.spec.key,
-        "REQUEST_FAILED",
-        `Zotero refused the write (${response.status}): ${response.text.trim().slice(0, 300)}`,
-        entry.data,
-      );
+      results[entry.index] = errorResult(entry.spec.key, "REQUEST_FAILED", message, entry.data);
     }
     return;
   }

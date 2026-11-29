@@ -314,6 +314,20 @@ test("a write that gets no answer says it may have been saved", async () => {
   assert.match(outcome.results[0]?.error?.message ?? "", /may or may not have been saved/);
 });
 
+test("a server error on the write says it may have been saved; a 4xx says it was refused", async () => {
+  for (const [status, message] of [
+    [502, /may or may not have been saved/],
+    [403, /^Zotero refused the write \(403\)/],
+  ] as const) {
+    const zotero = fakeZotero([article("AAAA0001")], {
+      intercept: (method) => (method === "POST" ? new Response("upstream", { status }) : undefined),
+    });
+    const outcome = await runEdit(inputFile({ key: "AAAA0001", volume: "2" }), { apply: true }, overrides, zotero.fetchMock);
+    assert.equal(outcome.results[0]?.error?.code, "REQUEST_FAILED");
+    assert.match(outcome.results[0]?.error?.message ?? "", message);
+  }
+});
+
 test("Zotero's per-object refusals are reported per item", async () => {
   const zotero = fakeZotero([article("AAAA0001")], {
     intercept: (method) =>
