@@ -257,6 +257,30 @@ test("a pinned version refuses an item that changed since it was read", async ()
   assert.equal(zotero.posts.length, 0);
 });
 
+test("a write saved on an attempt whose answer was lost reads as unchanged after the resend", async () => {
+  for (const pinned of [true, false]) {
+    const store = article("AAAA0001");
+    let posts = 0;
+    const fetchMock: typeof fetch = async (input, init) => {
+      if ((init?.method ?? "GET") === "GET") {
+        return new Response(JSON.stringify([{ data: structuredClone(store) }]), { status: 200 });
+      }
+      posts += 1;
+      const [payload] = JSON.parse(String(init?.body)) as Array<Record<string, unknown>>;
+      if (posts === 1) {
+        // Saved, but the answer is a 503 that asks for a retry.
+        Object.assign(store, { volume: payload!.volume, version: 11 });
+        return new Response("busy", { status: 503, headers: { "Retry-After": "0" } });
+      }
+      return new Response(JSON.stringify({ failed: { "0": { code: 412, message: "Item has been modified" } } }), { status: 200 });
+    };
+    const entry = { key: "AAAA0001", volume: "2", ...(pinned ? { version: 10 } : {}) };
+    const outcome = await runEdit(inputFile(entry), { apply: true }, overrides, fetchMock, async () => {});
+    assert.equal(outcome.results[0]?.status, "unchanged", `pinned: ${pinned}`);
+    assert.equal(posts, 2, `pinned: ${pinned}`);
+  }
+});
+
 test("an item that already holds the entry's values is unchanged, not a conflict", async () => {
   // Re-running a pinned batch after its answer was lost: the item moved on
   // to a newer version, but only because this very edit was saved.
@@ -276,7 +300,7 @@ test("an item that already holds the entry's values is unchanged, not a conflict
   assert.equal(sameValue.posts.length, 1);
 });
 
-test("a pinned version is sent as the precondition and a 412 is not retried", async () => {
+test("a pinned version is sent as the precondition and a 412 is not written again", async () => {
   const unchangedSince = fakeZotero([article("AAAA0001")]);
   await runEdit(inputFile({ key: "AAAA0001", version: 10, volume: "2" }), { apply: true }, overrides, unchangedSince.fetchMock);
   assert.equal(unchangedSince.posts[0]?.[0]?.version, 10);

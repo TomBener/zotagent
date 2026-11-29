@@ -329,9 +329,9 @@ function errorResult(key: string, code: string, message: string, data?: ItemData
 /**
  * Fetch one chunk, diff it, and — when applying — write the changed items.
  * An object Zotero refuses with 412 (changed since the fetch) is fetched
- * again and, if none of the entry's own fields moved, diffed and written
- * once more; a pinned entry, a moved field, or a second 412 is reported as
- * VERSION_CONFLICT instead.
+ * again. If it now holds the entry's values it is unchanged; if the entry
+ * pinned a version or one of its own fields moved, it is a VERSION_CONFLICT;
+ * otherwise it is written once more, and a second 412 is a conflict too.
  */
 async function processChunk(
   client: ZoteroClient,
@@ -433,14 +433,11 @@ async function processChunk(
       };
     } else if (answer.unchanged?.[slot] !== undefined) {
       results[entry.index] = { key: entry.spec.key, status: "unchanged", ...describe(entry.data) };
-    } else if (failed?.code === 412 && entry.spec.version !== undefined) {
-      results[entry.index] = errorResult(
-        entry.spec.key,
-        "VERSION_CONFLICT",
-        `The item changed since version ${entry.spec.version} while this edit was being written; fetch it again and recompute the edit.`,
-        entry.data,
-      );
     } else if (failed?.code === 412 && !isRetry) {
+      // Fetched again even when pinned: the 412 may be this very write,
+      // saved on an attempt whose answer was lost and then resent. The
+      // re-fetch finds the values in place (unchanged) or reports the
+      // conflict; a pinned entry is never written over a newer version.
       conflicted.push({ index: entry.index, spec: entry.spec, expected: snapshot(entry.spec, entry.data) });
     } else if (failed?.code === 412) {
       results[entry.index] = errorResult(

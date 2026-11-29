@@ -194,6 +194,15 @@ test("a write with no answer, or a 5xx, may have been applied; a read just faile
   );
 });
 
+test("a spent write token says the POST was most likely applied already", async () => {
+  await assert.rejects(
+    runApi({ method: "POST", path: "items", data: "[{}]" }, overrides, async () =>
+      new Response("Write token already used", { status: 412 }),
+    ),
+    /Zotero answered 412: Write token already used\. Zotero already applied a request with this write token/,
+  );
+});
+
 test("api warns when a multi-object write reports failed objects", async () => {
   const result = await runApi({ method: "POST", path: "items", data: "[{}]" }, overrides, async () =>
     json({ successful: {}, unchanged: {}, failed: { "0": { code: 400, message: "bad" } } }),

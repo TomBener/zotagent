@@ -162,7 +162,12 @@ const UNKNOWN_OUTCOME = "It may or may not have been applied: check with a GET b
 function failure(method: ApiMethod, response: ZoteroResponse): ZoteroApiError {
   const body = parseBody(response);
   const detail = typeof body === "string" ? body.trim() : JSON.stringify(body);
-  const head = `Zotero answered ${response.status}${detail ? `: ${detail.slice(0, 500)}` : ""}`;
+  let head = `Zotero answered ${response.status}${detail ? `: ${detail.slice(0, 500)}` : ""}`;
+  // The client resends a POST answered 429 / 503; if the first attempt was
+  // in fact saved, the resend meets its own spent token.
+  if (response.status === 412 && /write token already used/iu.test(detail)) {
+    head = `${head.replace(/[.\s]*$/u, "")}. Zotero already applied a request with this write token, most likely an earlier attempt of this same POST; check with a GET`;
+  }
   // A 5xx can come from a gateway after Zotero applied the write.
   const message =
     method !== "GET" && response.status >= 500
