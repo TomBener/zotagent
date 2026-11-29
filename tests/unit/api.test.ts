@@ -5,7 +5,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { runApi } from "../../src/api.js";
-import { libraryBaseUrl, resolveLibraryUrl, ZoteroApiError, ZoteroClient } from "../../src/zotero-http.js";
+import type { AppConfig } from "../../src/types.js";
+import { getReadConfig, libraryBaseUrl, resolveLibraryUrl, ZoteroApiError, ZoteroClient } from "../../src/zotero-http.js";
+
+const appConfig: AppConfig = {
+  bibliographyJsonPath: "/tmp/bib.json",
+  attachmentsRoot: "/tmp/att",
+  dataDir: "/tmp/data",
+  warnings: [],
+  zoteroLibraryId: "123456",
+  zoteroLibraryType: "user",
+  zoteroApiKey: "secret",
+};
 
 const overrides = { zoteroLibraryId: "123456", zoteroLibraryType: "user", zoteroApiKey: "secret" };
 const BASE = "https://api.zotero.org/users/123456";
@@ -49,6 +60,18 @@ test("paths that leave the library are refused", () => {
     resolveLibraryUrl({ ...credentials, libraryType: "group" }, "collections"),
     "https://api.zotero.org/groups/123456/collections",
   );
+});
+
+test("the key check stays out of the config getters sync relies on, and trims like fetch", async () => {
+  // sync treats a throw from getReadConfig as "no credentials" and would
+  // drop the exclude and vertical-text tags; it must keep working.
+  assert.equal(getReadConfig({ ...appConfig, zoteroApiKey: "sec\nret" }).apiKey, "sec\nret");
+  let sent: string | null = null;
+  await runApi({ method: "GET", path: "items" }, { ...overrides, zoteroApiKey: "secret\n" }, async (_input, init) => {
+    sent = new Headers(init?.headers).get("Zotero-API-Key");
+    return json([]);
+  });
+  assert.equal(sent, "secret");
 });
 
 test("a key no header can carry is refused without echoing it", async () => {

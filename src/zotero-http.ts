@@ -14,24 +14,12 @@ export interface ZoteroCredentials {
   libraryType: ZoteroLibraryType;
 }
 
-/** A key is sent as a header value. One holding a character a header
- *  cannot carry makes Headers.set throw with the value in its message, so
- *  it is refused here, without echoing it. */
-function assertSendableKey(apiKey: string): void {
-  if (!/^[\x21-\x7e]+$/u.test(apiKey)) {
-    throw new Error(
-      "zoteroApiKey holds a space, a control character, or a non-ASCII character, which a request header cannot carry. Copy the key again from zotero.org/settings/keys.",
-    );
-  }
-}
-
 export function getReadConfig(config: AppConfig): ZoteroCredentials {
   if (!config.zoteroLibraryId || !config.zoteroApiKey || !config.zoteroLibraryType) {
     throw new Error(
       "Missing Zotero read config. Set zoteroLibraryId, zoteroLibraryType, and zoteroApiKey in ~/.zotagent/config.json or ZOTAGENT_ZOTERO_* environment variables.",
     );
   }
-  assertSendableKey(config.zoteroApiKey);
   return {
     apiKey: config.zoteroApiKey,
     libraryId: config.zoteroLibraryId,
@@ -45,7 +33,6 @@ export function getWriteConfig(config: AppConfig): ZoteroCredentials {
       "Missing Zotero write config. Set zoteroLibraryId, zoteroLibraryType, and zoteroApiKey in ~/.zotagent/config.json or ZOTAGENT_ZOTERO_* environment variables.",
     );
   }
-  assertSendableKey(config.zoteroApiKey);
   return {
     apiKey: config.zoteroApiKey,
     libraryId: config.zoteroLibraryId,
@@ -203,12 +190,28 @@ const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => set
 export class ZoteroClient {
   private notBefore = 0;
 
+  private readonly apiKey: string;
+
   constructor(
     readonly credentials: ZoteroCredentials,
     private readonly fetchImpl: FetchLike = fetch,
     private readonly sleep: (ms: number) => Promise<void> = defaultSleep,
     private readonly now: () => number = Date.now,
-  ) {}
+  ) {
+    // fetch strips whitespace around a header value, so a key with a
+    // trailing newline works; one with a control character or non-ASCII
+    // inside makes Headers.set throw with the key in its message. Checked
+    // here — only api and edit build a client — and refused without the
+    // value. (sync reads the same config and treats a throw from
+    // getReadConfig as "no credentials", so the check must not live there.)
+    this.apiKey = credentials.apiKey.trim();
+    if (!/^[\x21-\x7e]+$/u.test(this.apiKey)) {
+      throw new ZoteroApiError(
+        "INVALID_ARGUMENT",
+        "zoteroApiKey holds a space, a control character, or a non-ASCII character, which a request header cannot carry. Copy the key again from zotero.org/settings/keys.",
+      );
+    }
+  }
 
   url(path: string): string {
     return resolveLibraryUrl(this.credentials, path);
@@ -225,7 +228,7 @@ export class ZoteroClient {
     const headers = new Headers({ "Zotero-API-Version": "3" });
     if (request.body !== undefined) headers.set("Content-Type", "application/json");
     for (const [name, value] of Object.entries(request.headers ?? {})) headers.set(name, value);
-    headers.set("Zotero-API-Key", this.credentials.apiKey);
+    headers.set("Zotero-API-Key", this.apiKey);
     for (let attempt = 0; ; attempt++) {
       const wait = this.notBefore - this.now();
       if (wait > 0) await this.sleep(wait);
