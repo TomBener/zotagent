@@ -169,6 +169,23 @@ test("api --all asks for 100 rows a page unless the path sets limit", async () =
   }
 });
 
+test("api --all warns when the library changes while paging", async () => {
+  const result = await runApi({ method: "GET", path: "items?limit=2", all: true }, overrides, async (input) => {
+    if (String(input) === `${BASE}/items?limit=2`) {
+      return json([1, 2], 200, {
+        "Total-Results": "4",
+        "Last-Modified-Version": "50",
+        Link: `<${BASE}/items?limit=2&start=2>; rel="next"`,
+      });
+    }
+    return json([2], 200, { "Last-Modified-Version": "51" });
+  });
+  assert.deepEqual(result.warnings, [
+    "The library changed while paging (version 50 → 51), so rows may be missing or repeated. Run the request again.",
+    "Got 3 rows, but Zotero reported 4 (Total-Results). Run the request again.",
+  ]);
+});
+
 test("api --all refuses a next link outside the library", async () => {
   await assert.rejects(
     runApi({ method: "GET", path: "items", all: true }, overrides, async () =>

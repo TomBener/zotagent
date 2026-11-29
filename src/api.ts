@@ -235,5 +235,25 @@ export async function runApi(
   }
   // The pages are already followed; a Link header here would invite a repeat.
   const { Link: _followed, ...headersOut } = reportedHeaders(first);
-  return { status: first.status, headers: headersOut, body: rows, pages };
+  const warnings = pagingWarnings(first, last, rows.length);
+  return { status: first.status, headers: headersOut, body: rows, pages, ...(warnings.length > 0 ? { warnings } : {}) };
+}
+
+/** A write landing between two pages shifts the rows under the walk: some
+ *  are skipped, others repeated, and nothing fails. The library version
+ *  moving, or the row count missing Total-Results, gives it away. */
+function pagingWarnings(first: ZoteroResponse, last: ZoteroResponse, rowCount: number): string[] {
+  const warnings: string[] = [];
+  const before = first.headers.get("Last-Modified-Version");
+  const after = last.headers.get("Last-Modified-Version");
+  if (before !== null && after !== null && before !== after) {
+    warnings.push(
+      `The library changed while paging (version ${before} → ${after}), so rows may be missing or repeated. Run the request again.`,
+    );
+  }
+  const total = Number(first.headers.get("Total-Results") ?? Number.NaN);
+  if (Number.isInteger(total) && total !== rowCount) {
+    warnings.push(`Got ${rowCount} rows, but Zotero reported ${total} (Total-Results). Run the request again.`);
+  }
+  return warnings;
 }
