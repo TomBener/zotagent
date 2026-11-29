@@ -46,7 +46,7 @@ export interface ApiRequestInput {
   data?: string;
   /** `--header` values, each `Name: value`. */
   headers?: string[];
-  /** `--all`: follow `Link: rel="next"` and concatenate the pages. */
+  /** `--all`: fetch every page by `start` and concatenate them. */
   all?: boolean;
 }
 

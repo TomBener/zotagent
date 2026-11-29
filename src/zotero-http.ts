@@ -181,7 +181,8 @@ export interface ZoteroRequest {
 
 const RETRYABLE_STATUSES = new Set([429, 503]);
 const MAX_RETRIES = 2;
-/** Longest Retry-After or Backoff the client waits out; a longer one fails. */
+/** Longest wait the client takes: a Backoff is capped at it, and a 429 /
+ *  503 whose Retry-After exceeds it is returned instead of retried. */
 const MAX_WAIT_SECONDS = 60;
 
 function parseSeconds(value: string | null): number | undefined {
