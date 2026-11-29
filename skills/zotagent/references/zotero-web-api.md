@@ -41,7 +41,7 @@ zotagent api GET "items/top?itemType=journalArticle&limit=100" --all   # every p
 zotagent api GET "items/top?format=keys&tag=Edited by Zotagent"        # keys only, never paginated
 ```
 
-`<path>` is relative to the library. URL-encode a query value that holds `&`, `#`, or `+`. Useful parameters: `format=keys` (newline-separated keys), `format=csljson|bibtex|ris` (export), `itemType=book || journalArticle`, `tag=foo&tag=bar` (AND) / `tag=-foo` (NOT), `q=` with `qmode=everything`, `includeTrashed=1`, `since=<version>`. `limit` caps at 100; `--all` follows the pages. Run `api` calls one at a time: zotagent waits out Zotero's `Backoff` and `Retry-After` within a call, not across parallel ones.
+`<path>` is relative to the library. URL-encode a query value that holds `&`, `#`, or `+`. Useful parameters: `format=keys` (newline-separated keys), `format=csljson|bibtex|ris` (export), `itemType=book || journalArticle`, `tag=foo&tag=bar` (AND) / `tag=-foo` (NOT), `q=` with `qmode=everything`, `includeTrashed=1`, `since=<version>`. `limit` caps at 100; `--all` follows the pages. Run `api` calls one at a time. Inside one command (`edit`, `api --all`) zotagent waits out Zotero's `Backoff` and retries a 429 / 503 after its `Retry-After`; separate `api` calls cannot see each other, so when `data.headers` carries `Backoff`, wait that many seconds before the next call.
 
 ### Writes through `api`
 
