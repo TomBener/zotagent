@@ -241,8 +241,18 @@ test("api --all warns when the library changes while paging", async () => {
   });
   assert.deepEqual(result.warnings, [
     "The library changed while paging (version 50 → 51), so rows may be missing or repeated. Run the request again.",
-    "Got 3 rows, but Zotero reported 4 (Total-Results). Run the request again.",
   ]);
+});
+
+test("api --all trusts the rows over Total-Results when the version holds", async () => {
+  // Zotero's tags endpoint reports fewer Total-Results than the rows it pages out.
+  const result = await runApi({ method: "GET", path: "tags?limit=2", all: true }, overrides, async (input) =>
+    String(input) === `${BASE}/tags?limit=2`
+      ? json([1, 2], 200, { "Total-Results": "2", "Last-Modified-Version": "50", Link: `<${BASE}/tags?limit=2&start=2>; rel="next"` })
+      : json([3], 200, { "Last-Modified-Version": "50" }),
+  );
+  assert.deepEqual(result.body, [1, 2, 3]);
+  assert.equal(result.warnings, undefined);
 });
 
 test("api --all refuses a next link outside the library or into its keys route", async () => {

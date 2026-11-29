@@ -405,6 +405,6 @@ Edit Zotero
         --all                       GET only: follow the Link rel="next" pages and return one
                                     array; data.pages counts the pages. Asks for 100 rows a page
                                     unless the path sets limit. Warns when the library changed
-                                    while paging or the rows miss Total-Results.
+                                    while paging.
 `;
 }
