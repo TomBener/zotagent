@@ -7,7 +7,6 @@ import type { FetchLike } from "./http.js";
 import {
   getReadConfig,
   getWriteConfig,
-  isLibraryUrl,
   ZoteroApiError,
   ZoteroClient,
   type ZoteroRequest,
@@ -37,7 +36,7 @@ const REPORTED_HEADERS = ["Last-Modified-Version", "Total-Results", "Link", "Bac
 /** Page size `--all` asks for when the path gives none: Zotero's maximum.
  *  Its default of 25 would quadruple the requests. */
 const ALL_PAGE_SIZE = 100;
-/** Most pages `--all` follows: 1000 pages of 100 is far past any library. */
+/** Most pages `--all` fetches: 1000 pages of 100 is far past any library. */
 const MAX_PAGES = 1000;
 
 export interface ApiRequestInput {
@@ -140,15 +139,14 @@ function parseBody(response: ZoteroResponse): unknown {
   return response.text;
 }
 
-function nextLink(response: ZoteroResponse): string | undefined {
-  const link = response.headers.get("Link");
-  if (!link) return undefined;
-  // Match whole `<url>; rel="x"` entries rather than splitting on commas:
-  // a URL such as items?itemKey=A,B can carry commas of its own.
-  for (const match of link.matchAll(/<([^>]*)>\s*;\s*rel="?([^",;]+)"?/gu)) {
-    if (match[2] === "next") return match[1];
-  }
-  return undefined;
+/** `url` with its `start` parameter replaced. Done on the raw query text:
+ *  URLSearchParams would re-encode the rest of what the agent wrote. */
+function withStart(url: string, start: number): string {
+  const mark = url.indexOf("?");
+  const base = mark < 0 ? url : url.slice(0, mark);
+  const query = mark < 0 ? "" : url.slice(mark + 1);
+  const kept = query.split("&").filter((part) => part !== "" && !part.startsWith("start="));
+  return `${base}?${[...kept, `start=${start}`].join("&")}`;
 }
 
 const UNKNOWN_OUTCOME = "It may or may not have been applied: check with a GET before sending it again.";
@@ -249,16 +247,22 @@ export async function runApi(
   if (!Array.isArray(firstBody)) {
     throw invalid("--all needs a response that is a JSON array (a multi-object GET such as items or collections).");
   }
+  // Page by offset until a page comes back short. Zotero's Link header is
+  // not enough: for tags it stops the next links at Total-Results, which
+  // undercounts (13,003 reported, 14,797 rows on one library).
+  const query = new URL(url).searchParams;
+  const pageSize = Math.min(Number(query.get("limit")) || ALL_PAGE_SIZE, ALL_PAGE_SIZE);
+  let start = Number(query.get("start")) || 0;
   const rows: unknown[] = [...firstBody];
   let pages = 1;
   let last = first;
-  for (let next = nextLink(first); next !== undefined; next = nextLink(last)) {
-    if (!isLibraryUrl(credentials, next)) {
-      throw new ZoteroApiError("ZOTERO_API_ERROR", `Zotero pointed the next page outside the library: ${next}`);
-    }
+  let lastSize = firstBody.length;
+  while (lastSize >= pageSize) {
     if (pages >= MAX_PAGES) {
       throw new ZoteroApiError("ZOTERO_API_ERROR", `--all stopped after ${MAX_PAGES} pages; narrow the request.`);
     }
+    start += lastSize;
+    const next = withStart(url, start);
     last = await send(client, { method, url: next, headers });
     if (last.status >= 400) throw failure(method, last);
     const page = parseBody(last);
@@ -267,8 +271,9 @@ export async function runApi(
     }
     rows.push(...page);
     pages += 1;
+    lastSize = page.length;
   }
-  // The pages are already followed; a Link header here would invite a repeat.
+  // The pages are already fetched; a Link header here would invite a repeat.
   const { Link: _followed, ...headersOut } = reportedHeaders(first);
   const warnings = pagingWarnings(first, last);
   return { status: first.status, headers: headersOut, body: rows, pages, ...(warnings.length > 0 ? { warnings } : {}) };

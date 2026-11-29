@@ -194,23 +194,33 @@ test("api warns when a multi-object write reports failed objects", async () => {
   assert.deepEqual(result.warnings, ["1 object(s) in this write failed; see body.failed."]);
 });
 
-test("api --all follows the next links and concatenates the pages", async () => {
+test("api --all pages by start until a page comes back short", async () => {
   const urls: string[] = [];
-  const result = await runApi({ method: "GET", path: "items?limit=2", all: true }, overrides, async (input) => {
+  const result = await runApi({ method: "GET", path: "items?limit=2&tag=a b&q=why?", all: true }, overrides, async (input) => {
     const url = String(input);
     urls.push(url);
-    if (url === `${BASE}/items?limit=2`) {
-      return json([1, 2], 200, { "Total-Results": "5", Link: `<${BASE}/items?limit=2&start=2>; rel="next", <${BASE}/items?limit=2&start=4>; rel="last"` });
-    }
-    if (url === `${BASE}/items?limit=2&start=2`) {
-      return json([3, 4], 200, { Link: `<${BASE}/items?limit=2&start=4>; rel="next"` });
-    }
-    return json([5]);
+    const start = Number(new URL(url).searchParams.get("start") ?? 0);
+    // No Link header at all, and a Total-Results that undercounts, as Zotero's tags endpoint does.
+    return json([1, 2, 3, 4, 5].slice(start, start + 2), 200, { "Total-Results": "3", Link: `<${BASE}/items>; rel="first"` });
   });
   assert.deepEqual(result.body, [1, 2, 3, 4, 5]);
   assert.equal(result.pages, 3);
-  assert.deepEqual(result.headers, { "Total-Results": "5" });
-  assert.equal(urls.length, 3);
+  assert.deepEqual(result.headers, { "Total-Results": "3" });
+  assert.deepEqual(urls, [
+    `${BASE}/items?limit=2&tag=a%20b&q=why?`,
+    `${BASE}/items?limit=2&tag=a%20b&q=why?&start=2`,
+    `${BASE}/items?limit=2&tag=a%20b&q=why?&start=4`,
+  ]);
+});
+
+test("api --all keeps a given start and pages at Zotero's cap of 100", async () => {
+  const urls: string[] = [];
+  const result = await runApi({ method: "GET", path: "items?start=10&limit=500", all: true }, overrides, async (input) => {
+    urls.push(String(input));
+    return json(urls.length === 1 ? Array.from({ length: 100 }, (_, i) => i) : [100]);
+  });
+  assert.equal((result.body as unknown[]).length, 101);
+  assert.deepEqual(urls, [`${BASE}/items?start=10&limit=500`, `${BASE}/items?limit=500&start=110`]);
 });
 
 test("api --all asks for 100 rows a page unless the path sets limit", async () => {
@@ -229,45 +239,14 @@ test("api --all asks for 100 rows a page unless the path sets limit", async () =
 });
 
 test("api --all warns when the library changes while paging", async () => {
-  const result = await runApi({ method: "GET", path: "items?limit=2", all: true }, overrides, async (input) => {
-    if (String(input) === `${BASE}/items?limit=2`) {
-      return json([1, 2], 200, {
-        "Total-Results": "4",
-        "Last-Modified-Version": "50",
-        Link: `<${BASE}/items?limit=2&start=2>; rel="next"`,
-      });
-    }
-    return json([2], 200, { "Last-Modified-Version": "51" });
-  });
+  const result = await runApi({ method: "GET", path: "items?limit=2", all: true }, overrides, async (input) =>
+    new URL(String(input)).searchParams.has("start")
+      ? json([3], 200, { "Last-Modified-Version": "51" })
+      : json([1, 2], 200, { "Last-Modified-Version": "50" }),
+  );
   assert.deepEqual(result.warnings, [
     "The library changed while paging (version 50 → 51), so rows may be missing or repeated. Run the request again.",
   ]);
-});
-
-test("api --all trusts the rows over Total-Results when the version holds", async () => {
-  // Zotero's tags endpoint reports fewer Total-Results than the rows it pages out.
-  const result = await runApi({ method: "GET", path: "tags?limit=2", all: true }, overrides, async (input) =>
-    String(input) === `${BASE}/tags?limit=2`
-      ? json([1, 2], 200, { "Total-Results": "2", "Last-Modified-Version": "50", Link: `<${BASE}/tags?limit=2&start=2>; rel="next"` })
-      : json([3], 200, { "Last-Modified-Version": "50" }),
-  );
-  assert.deepEqual(result.body, [1, 2, 3]);
-  assert.equal(result.warnings, undefined);
-});
-
-test("api --all refuses a next link outside the library or into its keys route", async () => {
-  for (const next of ["https://evil.example/items?start=1", `${BASE}/keys/current`, `${BASE}/K%65ys/current`]) {
-    let calls = 0;
-    await assert.rejects(
-      runApi({ method: "GET", path: "items", all: true }, overrides, async () => {
-        calls += 1;
-        return json([1], 200, { Link: `<${next}>; rel="next"` });
-      }),
-      /outside the library/,
-      next,
-    );
-    assert.equal(calls, 1, next);
-  }
 });
 
 test("the client retries a 429 after Retry-After and waits out Backoff", async () => {
