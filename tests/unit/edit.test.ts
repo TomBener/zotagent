@@ -257,6 +257,25 @@ test("a pinned version refuses an item that changed since it was read", async ()
   assert.equal(zotero.posts.length, 0);
 });
 
+test("an item that already holds the entry's values is unchanged, not a conflict", async () => {
+  // Re-running a pinned batch after its answer was lost: the item moved on
+  // to a newer version, but only because this very edit was saved.
+  const saved = fakeZotero([article("AAAA0001", { version: 15, volume: "2" })]);
+  const rerun = await runEdit(inputFile({ key: "AAAA0001", version: 10, volume: "2" }), { apply: true }, overrides, saved.fetchMock);
+  assert.equal(rerun.results[0]?.status, "unchanged");
+  assert.equal(saved.posts.length, 0);
+
+  // Someone else set the same value while the write was in flight.
+  const sameValue = fakeZotero([article("AAAA0001")], {
+    beforePost: (store, postCount) => {
+      if (postCount === 1) Object.assign(store.get("AAAA0001")!, { version: 11, volume: "2" });
+    },
+  });
+  const raced = await runEdit(inputFile({ key: "AAAA0001", volume: "2" }), { apply: true }, overrides, sameValue.fetchMock);
+  assert.equal(raced.results[0]?.status, "unchanged");
+  assert.equal(sameValue.posts.length, 1);
+});
+
 test("a pinned version is sent as the precondition and a 412 is not retried", async () => {
   const unchangedSince = fakeZotero([article("AAAA0001")]);
   await runEdit(inputFile({ key: "AAAA0001", version: 10, volume: "2" }), { apply: true }, overrides, unchangedSince.fetchMock);

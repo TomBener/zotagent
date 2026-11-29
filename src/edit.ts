@@ -349,15 +349,16 @@ async function processChunk(
       results[index] = errorResult(spec.key, "NOT_FOUND", "No item with this key in the library.");
       continue;
     }
-    const conflict = conflictWith(entry, data);
-    if (conflict) {
-      results[index] = errorResult(spec.key, "VERSION_CONFLICT", conflict, data);
-      continue;
-    }
     try {
       const { changes, payload } = diffItem(spec, data);
+      // Diff before the conflict check: an item that already holds the
+      // entry's values — saved by an earlier run whose answer was lost, or
+      // set to the same values by someone else — has nothing to overwrite.
+      const conflict = changes.length > 0 ? conflictWith(entry, data) : undefined;
       if (changes.length === 0) {
         results[index] = { key: spec.key, status: "unchanged", ...describe(data) };
+      } else if (conflict) {
+        results[index] = errorResult(spec.key, "VERSION_CONFLICT", conflict, data);
       } else if (!apply) {
         results[index] = { key: spec.key, status: "would-change", ...describe(data), changes };
       } else {
