@@ -367,11 +367,15 @@ Edit Zotero
       A string field is set to the value given ("" clears it) and must be a field of the
       item's type. creators replaces the whole list. Tags and collections change only through
       the four add/remove lists. An entry may not set itemType, parentItem, linkMode, deleted,
-      relations, version, or the date-added/modified fields; use \`zotagent api\` for those.
+      relations, or the date-added/modified fields; use \`zotagent api\` for those.
+      "version": <n> (optional) pins the item version the values were computed from: an item
+      that changed since fails with VERSION_CONFLICT instead of being overwritten.
       Without --apply, edit is a dry run: it fetches the items and reports each changed
-      field's old and new value. With --apply it writes the changed items in batches of 50,
-      each with the version it was compared against; an item that changed in the meantime is
-      fetched, compared, and written once more. Every changed item gets the tag
+      field's old and new value, and each item's version. With --apply it writes the changed
+      items in batches of 50, each with the version it was compared against. An item that
+      changed in the meantime is fetched again and written once more, unless the entry pinned
+      a version or someone else changed one of the entry's own fields: those fail with
+      VERSION_CONFLICT. Every changed item gets the tag
       "Edited by Zotagent". data.results lines up with the input, each with a status
       (would-change, changed, unchanged, or error); data.summary counts them. Per-item error
       codes: INVALID_INPUT, NOT_FOUND, INVALID_FIELD, WRITE_FAILED, VERSION_CONFLICT,

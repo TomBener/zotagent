@@ -44,7 +44,7 @@ These three and `search-in` take `--key` as either an `itemKey` or a citation ke
 
 ### Edit
 
-- `edit` changes fields, creators, tags, and collections on existing items from a JSON list of entries such as `{"key": "ABCD1234", "volume": "2", "addTags": ["To Read"]}`. It is a dry run by default and reports each field's old and new value; `--apply` writes the changed items in batches of 50, each with the version it was compared against, and tags them `Edited by Zotagent`. Tags and collections change through `addTags` / `removeTags` / `addCollections` / `removeCollections`, so the ones you didn't name stay.
+- `edit` changes fields, creators, tags, and collections on existing items from a JSON list of entries such as `{"key": "ABCD1234", "volume": "2", "addTags": ["To Read"]}`. It is a dry run by default and reports each field's old and new value; `--apply` writes the changed items in batches of 50, each with the version it was compared against, and tags them `Edited by Zotagent`. A field someone else changed in the meantime is never overwritten: the item fails with `VERSION_CONFLICT`, and an entry can pin the `version` its values were computed from. Tags and collections change through `addTags` / `removeTags` / `addCollections` / `removeCollections`, so the ones you didn't name stay.
 - `api` sends any request to your library on the Zotero Web API (`zotagent api GET items/ABCD1234`) and adds the API key itself, so an agent never handles it. `--all` follows the pages of a long listing.
 
 ## Installation

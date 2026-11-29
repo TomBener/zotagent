@@ -105,6 +105,7 @@ test("a dry run reports old and new values and writes nothing", async () => {
   assert.deepEqual(outcome.results[0], {
     key: "AAAA0001",
     status: "would-change",
+    version: 10,
     itemType: "journalArticle",
     title: "Title AAAA0001",
     changes: [
@@ -204,19 +205,71 @@ test("child items cannot be filed into collections", async () => {
   assert.equal(outcome.results[0]?.error?.code, "INVALID_FIELD");
 });
 
-test("an item changed since the fetch is fetched, compared, and written once more", async () => {
+test("an item changed elsewhere since the fetch is fetched, compared, and written once more", async () => {
   const zotero = fakeZotero([article("AAAA0001")], {
     beforePost: (store, postCount) => {
-      if (postCount === 1) Object.assign(store.get("AAAA0001")!, { version: 11, volume: "3" });
+      if (postCount === 1) Object.assign(store.get("AAAA0001")!, { version: 11, abstractNote: "added meanwhile" });
     },
   });
   const outcome = await runEdit(inputFile({ key: "AAAA0001", volume: "2" }), { apply: true }, overrides, zotero.fetchMock);
 
   assert.equal(zotero.posts.length, 2);
   assert.equal(zotero.posts[1]?.[0]?.version, 11);
-  assert.deepEqual(outcome.results[0]?.changes, [{ field: "volume", old: "3", new: "2" }]);
+  assert.deepEqual(outcome.results[0]?.changes, [{ field: "volume", old: "02", new: "2" }]);
   assert.equal(outcome.results[0]?.status, "changed");
+  assert.equal(outcome.results[0]?.version, 101);
   assert.equal(zotero.store.get("AAAA0001")?.volume, "2");
+  assert.equal(zotero.store.get("AAAA0001")?.abstractNote, "added meanwhile");
+});
+
+test("a field someone else changed during the write is not overwritten", async () => {
+  for (const [field, concurrent] of [
+    ["volume", "3"],
+    ["creators", [{ creatorType: "author", lastName: "袁", firstName: "振杰" }, { creatorType: "author", name: "新作者" }]],
+  ] as const) {
+    const zotero = fakeZotero([article("AAAA0001")], {
+      beforePost: (store, postCount) => {
+        if (postCount === 1) Object.assign(store.get("AAAA0001")!, { version: 11, [field]: concurrent });
+      },
+    });
+    const outcome = await runEdit(
+      inputFile({ key: "AAAA0001", volume: "2", creators: [{ creatorType: "author", name: "袁振杰" }] }),
+      { apply: true },
+      overrides,
+      zotero.fetchMock,
+    );
+    assert.equal(zotero.posts.length, 1, field);
+    assert.equal(outcome.results[0]?.error?.code, "VERSION_CONFLICT", field);
+    assert.match(outcome.results[0]?.error?.message ?? "", new RegExp(`changed ${field}`));
+    assert.deepEqual(zotero.store.get("AAAA0001")?.[field], concurrent);
+  }
+});
+
+test("a pinned version refuses an item that changed since it was read", async () => {
+  const zotero = fakeZotero([article("AAAA0001", { version: 12 })]);
+  const dryRun = await runEdit(inputFile({ key: "AAAA0001", version: 10, volume: "2" }), { apply: false }, overrides, zotero.fetchMock);
+  assert.equal(dryRun.results[0]?.error?.code, "VERSION_CONFLICT");
+  assert.match(dryRun.results[0]?.error?.message ?? "", /changed since version 10 \(it is now version 12\)/);
+  assert.equal(dryRun.results[0]?.version, 12);
+
+  const applied = await runEdit(inputFile({ key: "AAAA0001", version: 10, volume: "2" }), { apply: true }, overrides, zotero.fetchMock);
+  assert.equal(applied.results[0]?.error?.code, "VERSION_CONFLICT");
+  assert.equal(zotero.posts.length, 0);
+});
+
+test("a pinned version is sent as the precondition and a 412 is not retried", async () => {
+  const unchangedSince = fakeZotero([article("AAAA0001")]);
+  await runEdit(inputFile({ key: "AAAA0001", version: 10, volume: "2" }), { apply: true }, overrides, unchangedSince.fetchMock);
+  assert.equal(unchangedSince.posts[0]?.[0]?.version, 10);
+
+  const racing = fakeZotero([article("AAAA0001")], {
+    beforePost: (store) => {
+      store.get("AAAA0001")!.version = 11;
+    },
+  });
+  const outcome = await runEdit(inputFile({ key: "AAAA0001", version: 10, volume: "2" }), { apply: true }, overrides, racing.fetchMock);
+  assert.equal(racing.posts.length, 1);
+  assert.equal(outcome.results[0]?.error?.code, "VERSION_CONFLICT");
 });
 
 test("a second conflict is reported, not retried", async () => {
@@ -286,7 +339,8 @@ test("input checks reject entries edit cannot apply safely", async () => {
     [{ key: "AAAA0001", collections: ["COLL0001"] }, /use addCollections \/ removeCollections/],
     [{ key: "AAAA0001", itemType: "book" }, /cannot set itemType/],
     [{ key: "AAAA0001", deleted: true }, /cannot set deleted/],
-    [{ key: "AAAA0001", version: 3 }, /cannot set version/],
+    [{ key: "AAAA0001", version: "10", volume: "2" }, /version must be a positive integer/],
+    [{ key: "AAAA0001", version: 10 }, /Nothing to change/],
     [{ key: "AAAA0001", volume: 2 }, /volume must be a string/],
     [{ key: "AAAA0001" }, /Nothing to change/],
     [{ key: "AAAA0001", addTags: ["a"], removeTags: ["a"] }, /both added and removed/],

@@ -26,9 +26,10 @@ What an entry can hold:
 - **A string field** is set to the value given; `""` clears it. The field must belong to the item's type, or that item fails with `INVALID_FIELD`. A child attachment's `path` and `title` are fields like any other.
 - **`creators`** replaces the whole list. Write a one-field name as `{"creatorType": "author", "name": "袁振杰"}` and a two-field one as `{"creatorType": "author", "lastName": "Doe", "firstName": "Jane"}`.
 - **Tags and collections** change only through `addTags` / `removeTags` / `addCollections` / `removeCollections`, so the ones you didn't name stay.
-- `itemType`, `parentItem`, `linkMode`, `deleted`, `relations`, `version`, `dateAdded`, and `dateModified` are refused; use `api` for them. Bibliographic dates such as `date` and `accessDate` are string fields like any other.
+- **`version`** (optional) pins the item version your values were computed from. When you built the new values from data read earlier — an `api GET … --all` scan, say — copy each item's `version` into its entry: an item someone changed since then fails with `VERSION_CONFLICT` instead of being overwritten. The dry run reports each item's current `version`.
+- `itemType`, `parentItem`, `linkMode`, `deleted`, `relations`, `dateAdded`, and `dateModified` are refused; use `api` for them. Bibliographic dates such as `date` and `accessDate` are string fields like any other.
 
-Every item `edit` changes gets the tag `Edited by Zotagent`. An item that changed between the fetch and the write is fetched and written once more; a second conflict comes back as `VERSION_CONFLICT`. A `REQUEST_FAILED` item hit a failed request; when its message says the write got no answer, it may have been saved, so run the dry run again to see what is left.
+Every item `edit` changes gets the tag `Edited by Zotagent`. An item that changed between the fetch and the write is fetched and written once more, unless its entry pinned a version or one of the entry's own fields moved; those, and a second conflict, come back as `VERSION_CONFLICT`: fetch the item again and recompute its values. A `REQUEST_FAILED` item hit a failed request; when its message says the write got no answer, it may have been saved, so run the dry run again to see what is left.
 
 ## `api`: requests `edit` does not cover
 

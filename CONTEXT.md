@@ -111,7 +111,9 @@ tests, commits, and reviews — one name per concept.
   Zotero's copy, and — with `--apply` — written back carrying the version it
   was diffed against. Dry run and apply share the fetch→diff path. Tags and
   collections change only through add/remove lists, never by sending a whole
-  array. Lives in `src/edit.ts`.
+  array. A concurrent change to one of the entry's own fields — or any change
+  since the entry's pinned `version` — is a **version conflict**, reported,
+  never overwritten. Lives in `src/edit.ts`.
 - **Zotero client** — `ZoteroClient` in `src/zotero-http.ts`: the request
   path behind `edit` and `api`. It adds the key and API version, refuses a
   path outside the configured library, waits out `Backoff`, and retries a

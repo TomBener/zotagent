@@ -16,6 +16,11 @@ import {
 // carrying the version it was diffed against. Dry run and apply share the
 // same fetch→diff path, so what the dry run shows is what apply sends,
 // re-diffed against the copy fetched at apply time.
+//
+// A change someone else makes is never silently overwritten on a field the
+// entry sets: an entry may pin the version its values were computed from,
+// and a write refused with 412 is retried only when none of the entry's
+// fields moved in the meantime.
 
 export const AGENT_EDIT_TAG = "Edited by Zotagent";
 
@@ -25,7 +30,6 @@ const ITEM_KEY_PATTERN = /^[A-Z0-9]{8}$/u;
 
 /** Input keys edit refuses, with the reason the agent sees. */
 const REFUSED_FIELDS: Record<string, string> = {
-  version: "edit sends the version it fetched itself",
   dateAdded: "Zotero manages it",
   dateModified: "Zotero manages it",
   itemType: "changing the type drops the fields the new type lacks; use zotagent api",
@@ -46,6 +50,8 @@ export interface Creator {
 
 interface EditSpec {
   key: string;
+  /** The item version the entry's values were computed from, when pinned. */
+  version?: number;
   /** Plain string fields to set, in input order. */
   fields: Array<[string, string]>;
   creators?: Creator[];
@@ -66,6 +72,8 @@ export type EditStatus = "would-change" | "changed" | "unchanged" | "error";
 export interface EditResult {
   key: string;
   status: EditStatus;
+  /** The item's version as fetched, or as written for a changed item. */
+  version?: number;
   itemType?: string;
   title?: string;
   changes?: FieldChange[];
@@ -144,6 +152,13 @@ function parseEditEntry(raw: unknown): EditSpec {
   };
   for (const [name, value] of Object.entries(raw)) {
     if (["key", "addTags", "removeTags", "addCollections", "removeCollections"].includes(name)) continue;
+    if (name === "version") {
+      if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
+        throw new EditInputError(`version must be a positive integer: the item version the new values were computed from. Got: ${JSON.stringify(value)}`);
+      }
+      spec.version = value;
+      continue;
+    }
     if (Object.hasOwn(REFUSED_FIELDS, name)) throw new EditInputError(`edit cannot set ${name}: ${REFUSED_FIELDS[name]}.`);
     if (name === "creators") {
       spec.creators = parseCreators(value);
@@ -243,8 +258,9 @@ function diffItem(spec: EditSpec, data: ItemData): { changes: FieldChange[]; pay
   return { changes, payload };
 }
 
-function describe(data: ItemData): Pick<EditResult, "itemType" | "title"> {
+function describe(data: ItemData): Pick<EditResult, "version" | "itemType" | "title"> {
   return {
+    version: data.version,
     itemType: data.itemType,
     ...(typeof data.title === "string" && data.title ? { title: data.title } : {}),
   };
@@ -274,28 +290,68 @@ interface Pending {
   payload: Record<string, unknown>;
 }
 
+interface ChunkEntry {
+  index: number;
+  spec: EditSpec;
+  /** On a retry after 412: the entry's fields as the first fetch saw them. */
+  expected?: Record<string, string>;
+}
+
+/** The current value of every field the entry sets, comparable as JSON. */
+function snapshot(spec: EditSpec, data: ItemData): Record<string, string> {
+  const values: Record<string, string> = {};
+  for (const [field] of spec.fields) values[field] = JSON.stringify(data[field] ?? null);
+  if (spec.creators !== undefined) {
+    values.creators = JSON.stringify(Array.isArray(data.creators) ? data.creators.map(normalizeCreator) : null);
+  }
+  return values;
+}
+
+/** Why this entry must not be written over the fetched copy, if it must not. */
+function conflictWith(entry: ChunkEntry, data: ItemData): string | undefined {
+  if (entry.spec.version !== undefined && data.version !== entry.spec.version) {
+    return `The item changed since version ${entry.spec.version} (it is now version ${data.version}); fetch it again and recompute the edit.`;
+  }
+  if (entry.expected) {
+    const now = snapshot(entry.spec, data);
+    const moved = Object.keys(entry.expected).filter((field) => now[field] !== entry.expected![field]);
+    if (moved.length > 0) {
+      return `Someone else changed ${moved.join(", ")} while this edit was being written; run the dry run again and check the new values.`;
+    }
+  }
+  return undefined;
+}
+
 function errorResult(key: string, code: string, message: string, data?: ItemData): EditResult {
   return { key, status: "error", ...(data ? describe(data) : {}), error: { code, message } };
 }
 
 /**
  * Fetch one chunk, diff it, and — when applying — write the changed items.
- * Objects Zotero refuses with 412 (changed since the fetch) are fetched,
- * diffed, and written once more; a second 412 is reported, not retried.
+ * An object Zotero refuses with 412 (changed since the fetch) is fetched
+ * again and, if none of the entry's own fields moved, diffed and written
+ * once more; a pinned entry, a moved field, or a second 412 is reported as
+ * VERSION_CONFLICT instead.
  */
 async function processChunk(
   client: ZoteroClient,
-  chunk: Array<{ index: number; spec: EditSpec }>,
+  chunk: ChunkEntry[],
   results: EditResult[],
   apply: boolean,
   isRetry = false,
 ): Promise<void> {
   const items = await fetchItems(client, chunk.map((entry) => entry.spec.key));
   const pending: Pending[] = [];
-  for (const { index, spec } of chunk) {
+  for (const entry of chunk) {
+    const { index, spec } = entry;
     const data = items.get(spec.key);
     if (!data) {
       results[index] = errorResult(spec.key, "NOT_FOUND", "No item with this key in the library.");
+      continue;
+    }
+    const conflict = conflictWith(entry, data);
+    if (conflict) {
+      results[index] = errorResult(spec.key, "VERSION_CONFLICT", conflict, data);
       continue;
     }
     try {
@@ -359,16 +415,30 @@ async function processChunk(
     }
     return;
   }
-  const conflicted: Array<{ index: number; spec: EditSpec }> = [];
+  const conflicted: ChunkEntry[] = [];
   pending.forEach((entry, position) => {
     const slot = String(position);
     const failed = answer.failed?.[slot];
-    if (answer.successful?.[slot] !== undefined) {
-      results[entry.index] = { key: entry.spec.key, status: "changed", ...describe(entry.data), changes: entry.changes };
+    const written = answer.successful?.[slot] as { version?: unknown } | undefined;
+    if (written !== undefined) {
+      results[entry.index] = {
+        key: entry.spec.key,
+        status: "changed",
+        ...describe(entry.data),
+        ...(typeof written.version === "number" ? { version: written.version } : {}),
+        changes: entry.changes,
+      };
     } else if (answer.unchanged?.[slot] !== undefined) {
       results[entry.index] = { key: entry.spec.key, status: "unchanged", ...describe(entry.data) };
+    } else if (failed?.code === 412 && entry.spec.version !== undefined) {
+      results[entry.index] = errorResult(
+        entry.spec.key,
+        "VERSION_CONFLICT",
+        `The item changed since version ${entry.spec.version} while this edit was being written; fetch it again and recompute the edit.`,
+        entry.data,
+      );
     } else if (failed?.code === 412 && !isRetry) {
-      conflicted.push({ index: entry.index, spec: entry.spec });
+      conflicted.push({ index: entry.index, spec: entry.spec, expected: snapshot(entry.spec, entry.data) });
     } else if (failed?.code === 412) {
       results[entry.index] = errorResult(
         entry.spec.key,
@@ -408,7 +478,7 @@ export async function runEdit(
   const client = new ZoteroClient(credentials, fetchImpl, sleep);
 
   const results: EditResult[] = new Array(bundle.items.length);
-  const specs: Array<{ index: number; spec: EditSpec }> = [];
+  const specs: ChunkEntry[] = [];
   const seen = new Set<string>();
   bundle.items.forEach((raw, index) => {
     const rawKey = isPlainObject(raw) && typeof raw.key === "string" ? raw.key : "";
