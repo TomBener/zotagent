@@ -17,9 +17,10 @@ The API is the escape hatch, not a second search engine. `zotagent search` and `
 ## `edit`: dry run, show the user, apply
 
 1. Write the edits as a JSON array, one entry per item: `{"key": "ABCD1234", "volume": "2", "addTags": ["To Read"]}`.
-2. Run `zotagent edit --json edits.json`. It writes nothing and reports each changed field's old and new value.
+2. Run `zotagent edit --json edits.json`. It writes nothing and reports each changed field's old and new value, and each item's `version`.
 3. Show the user what will change — for a large batch, the count and a sample — and fix any `error` entries.
-4. Run the same command with `--apply`, then read `data.summary` and every `error` entry before reporting success.
+4. Copy each item's `version` from the dry run into its entry. `--apply` compares against a fresh copy, so without the pin a field someone changes after the dry run would be overwritten; with it, that item fails with `VERSION_CONFLICT`.
+5. Run the same command with `--apply`, then read `data.summary` and every `error` entry before reporting success.
 
 What an entry can hold:
 

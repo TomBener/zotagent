@@ -369,7 +369,9 @@ Edit Zotero
       the four add/remove lists. An entry may not set itemType, parentItem, linkMode, deleted,
       relations, or the date-added/modified fields; use \`zotagent api\` for those.
       "version": <n> (optional) pins the item version the values were computed from: an item
-      that changed since fails with VERSION_CONFLICT instead of being overwritten.
+      that changed since fails with VERSION_CONFLICT instead of being overwritten. Copy each
+      version from the dry run to refuse items changed after it; unpinned, --apply compares
+      against the copy it fetches itself.
       Without --apply, edit is a dry run: it fetches the items and reports each changed
       field's old and new value, and each item's version. With --apply it writes the changed
       items in batches of 50, each with the version it was compared against. An item that
