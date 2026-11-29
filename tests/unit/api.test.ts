@@ -51,6 +51,11 @@ test("paths that leave the library are refused", () => {
   );
 });
 
+test("a bare # in the path is refused rather than cutting the query short", () => {
+  assert.throws(() => resolveLibraryUrl(credentials, "items?tag=#x&limit=1"), /Write # in a value as %23/);
+  assert.equal(resolveLibraryUrl(credentials, "items?tag=%23x&limit=1"), `${BASE}/items?tag=%23x&limit=1`);
+});
+
 test("a library ID that is not a number is refused before any URL is built", () => {
   for (const libraryId of ["..", "1/../2", "abc", "", " 123"]) {
     assert.throws(() => libraryBaseUrl({ libraryId, libraryType: "user" }), /numeric ID/, libraryId);

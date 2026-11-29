@@ -104,6 +104,14 @@ export function resolveLibraryUrl(
   if (!trimmed || trimmed.startsWith("/") || trimmed.startsWith("\\") || /^[a-z][a-z0-9+.-]*:/iu.test(trimmed)) {
     return refuse();
   }
+  // A URL fragment never reaches the server: everything after a bare `#`
+  // would silently drop out of the query (tag=#x became the whole library).
+  if (trimmed.includes("#")) {
+    throw new ZoteroApiError(
+      "INVALID_ARGUMENT",
+      `The path ${JSON.stringify(path)} holds a bare #, which would cut the query short. Write # in a value as %23.`,
+    );
+  }
   const url = new URL(trimmed, base).toString();
   const verdict = classifyLibraryUrl(config, url);
   if (verdict === "keys") {
