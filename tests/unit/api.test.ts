@@ -203,38 +203,51 @@ test("api warns when a multi-object write reports failed objects", async () => {
 
 test("api --all pages by start until a page comes back short", async () => {
   const urls: string[] = [];
-  const result = await runApi({ method: "GET", path: "items?limit=2&tag=a b&q=why?", all: true }, overrides, async (input) => {
+  const rows = Array.from({ length: 250 }, (_, i) => i);
+  const result = await runApi({ method: "GET", path: "items?tag=a b&q=why?", all: true }, overrides, async (input) => {
     const url = String(input);
     urls.push(url);
     const start = Number(new URL(url).searchParams.get("start") ?? 0);
-    // No Link header at all, and a Total-Results that undercounts, as Zotero's tags endpoint does.
-    return json([1, 2, 3, 4, 5].slice(start, start + 2), 200, { "Total-Results": "3", Link: `<${BASE}/items>; rel="first"` });
+    // No next link, and a Total-Results that undercounts, as Zotero's tags endpoint does.
+    return json(rows.slice(start, start + 100), 200, { "Total-Results": "130", Link: `<${BASE}/items>; rel="first"` });
   });
-  assert.deepEqual(result.body, [1, 2, 3, 4, 5]);
+  assert.deepEqual(result.body, rows);
   assert.equal(result.pages, 3);
-  assert.deepEqual(result.headers, { "Total-Results": "3" });
+  assert.deepEqual(result.headers, { "Total-Results": "130" });
   assert.deepEqual(urls, [
-    `${BASE}/items?limit=2&tag=a%20b&q=why?`,
-    `${BASE}/items?limit=2&tag=a%20b&q=why?&start=2`,
-    `${BASE}/items?limit=2&tag=a%20b&q=why?&start=4`,
+    `${BASE}/items?tag=a%20b&q=why?&limit=100`,
+    `${BASE}/items?tag=a%20b&q=why?&limit=100&start=100`,
+    `${BASE}/items?tag=a%20b&q=why?&limit=100&start=200`,
   ]);
 });
 
-test("api --all keeps a given start and pages at Zotero's cap of 100", async () => {
+test("api --all keeps a given start", async () => {
   const urls: string[] = [];
-  const result = await runApi({ method: "GET", path: "items?start=10&limit=500", all: true }, overrides, async (input) => {
+  const result = await runApi({ method: "GET", path: "items?start=10", all: true }, overrides, async (input) => {
     urls.push(String(input));
     return json(urls.length === 1 ? Array.from({ length: 100 }, (_, i) => i) : [100]);
   });
   assert.equal((result.body as unknown[]).length, 101);
-  assert.deepEqual(urls, [`${BASE}/items?start=10&limit=500`, `${BASE}/items?limit=500&start=110`]);
+  assert.deepEqual(urls, [`${BASE}/items?start=10&limit=100`, `${BASE}/items?limit=100&start=110`]);
 });
 
-test("api --all asks for 100 rows a page unless the path sets limit", async () => {
+test("api --all refuses a limit in the path, which Zotero may not read", async () => {
+  for (const path of ["items?limit=0", "items?limit=abc", "items?limit=100&limit=10", "items?limit=10"]) {
+    await assert.rejects(
+      runApi({ method: "GET", path, all: true }, overrides, async () => {
+        throw new Error("no request expected");
+      }),
+      /--all sets limit=100 itself/,
+      path,
+    );
+  }
+});
+
+test("api --all asks for 100 rows a page", async () => {
   for (const [path, expected] of [
     ["tags", `${BASE}/tags?limit=100`],
     ["items/top?tag=Edited by Zotagent", `${BASE}/items/top?tag=Edited%20by%20Zotagent&limit=100`],
-    ["items?limit=7", `${BASE}/items?limit=7`],
+    ["items?", `${BASE}/items?limit=100`],
   ]) {
     const urls: string[] = [];
     await runApi({ method: "GET", path, all: true }, overrides, async (input) => {
@@ -246,10 +259,10 @@ test("api --all asks for 100 rows a page unless the path sets limit", async () =
 });
 
 test("api --all warns when the library changes while paging", async () => {
-  const result = await runApi({ method: "GET", path: "items?limit=2", all: true }, overrides, async (input) =>
+  const result = await runApi({ method: "GET", path: "items", all: true }, overrides, async (input) =>
     new URL(String(input)).searchParams.has("start")
-      ? json([3], 200, { "Last-Modified-Version": "51" })
-      : json([1, 2], 200, { "Last-Modified-Version": "50" }),
+      ? json([100], 200, { "Last-Modified-Version": "51" })
+      : json(Array.from({ length: 100 }, (_, i) => i), 200, { "Last-Modified-Version": "50" }),
   );
   assert.deepEqual(result.warnings, [
     "The library changed while paging (version 50 → 51), so rows may be missing or repeated. Run the request again.",

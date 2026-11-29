@@ -404,7 +404,7 @@ Edit Zotero
                                     Repeatable. Cannot set Zotero-API-Key.
         --all                       GET only: fetch every page (by start, until a page comes back
                                     short) and return one array; data.pages counts the pages.
-                                    Asks for 100 rows a page unless the path sets limit. Warns
+                                    Asks for 100 rows a page; the path may not set limit. Warns
                                     when the library changed while paging.
 `;
 }

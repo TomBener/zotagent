@@ -225,10 +225,16 @@ export async function runApi(
   const credentials = method === "GET" ? getReadConfig(config) : getWriteConfig(config);
   const client = new ZoteroClient(credentials, fetchImpl, sleep);
   let url = client.url(input.path);
-  // Appended as text rather than through URLSearchParams, which would
-  // re-encode the rest of the query the agent wrote.
-  if (input.all && !new URL(url).searchParams.has("limit")) {
-    url += `${new URL(url).search ? "&" : "?"}limit=${ALL_PAGE_SIZE}`;
+  if (input.all) {
+    // --all owns the page size: a limit Zotero cannot read (0, abc, a
+    // repeat) falls back to 25 rows, which --all would take for the end.
+    if (new URL(url).searchParams.has("limit")) {
+      throw invalid("--all sets limit=100 itself; remove limit from the path.");
+    }
+    // Appended as text rather than through URLSearchParams, which would
+    // re-encode the rest of the query the agent wrote.
+    const mark = url.indexOf("?");
+    url += `${mark < 0 ? "?" : mark === url.length - 1 ? "" : "&"}limit=${ALL_PAGE_SIZE}`;
   }
   const body = input.data !== undefined ? await readApiBody(input.data) : undefined;
   // A write token makes Zotero apply a POST at most once, so the client's
@@ -258,9 +264,8 @@ export async function runApi(
   // Page by offset until a page comes back short. Zotero's Link header is
   // not enough: for tags it stops the next links at Total-Results, which
   // undercounts (13,003 reported, 14,797 rows on one library).
-  const query = new URL(url).searchParams;
-  const pageSize = Math.min(Number(query.get("limit")) || ALL_PAGE_SIZE, ALL_PAGE_SIZE);
-  let start = Number(query.get("start")) || 0;
+  const pageSize = ALL_PAGE_SIZE;
+  let start = Number(new URL(url).searchParams.get("start")) || 0;
   const rows: unknown[] = [...firstBody];
   let pages = 1;
   let last = first;
