@@ -183,9 +183,10 @@ const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => set
 /**
  * One Web API session: adds the key and API version to every request, waits
  * out a `Backoff` header before the next request, and retries a 429 / 503
- * that carries `Retry-After` (up to twice, each wait capped). Zotero did not
- * process a request it answered with 429 or 503, so a retry cannot apply a
- * write twice.
+ * that carries `Retry-After` (up to twice, each wait capped). Zotero normally
+ * has not processed a request it answers that way; when a gateway 503
+ * follows a saved write, the resend meets a newer version (edit) or a spent
+ * write token (api POST) instead of applying it twice.
  */
 export class ZoteroClient {
   private notBefore = 0;
